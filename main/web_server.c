@@ -35,6 +35,9 @@ static void web_task(void *arg)
     config.lru_purge_enable = true;
     config.recv_wait_timeout = 2;
     config.send_wait_timeout = 2;
+    ESP_LOGI(TAG, "heap before HTTP: DMA=%u largest=%u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
     httpd_handle_t server = NULL;
     err = httpd_start(&server, &config);
     if (err == ESP_OK) err = modem_web_register(server);

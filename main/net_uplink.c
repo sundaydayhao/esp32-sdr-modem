@@ -151,8 +151,10 @@ esp_err_t net_uplink_start(void)
             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA) != pdPASS)
         err = ESP_ERR_NO_MEM;
     /* The screen and USB console can still set the network without Bluetooth. */
-    if (err == ESP_OK && ble_provision_start(auth.name) != ESP_OK)
-        ESP_LOGW(TAG, "Bluetooth provisioning unavailable");
+    if (err == ESP_OK) {
+        const esp_err_t ble = ble_provision_start(auth.name);
+        if (ble != ESP_OK) ESP_LOGW(TAG, "Bluetooth provisioning unavailable: %s", esp_err_to_name(ble));
+    }
     return err;
 }
 

@@ -149,7 +149,7 @@ static void fetch_task(void *arg)
         free(body);
         free(rgba);
         worker = NULL;
-        vTaskDelete(NULL);
+        vTaskDeleteWithCaps(NULL);
         return;
     }
     for (;;) {
@@ -182,8 +182,8 @@ esp_err_t map_tiles_start(void)
     if (!lock && !(lock = xSemaphoreCreateMutex())) return ESP_ERR_NO_MEM;
     /* TLS handshakes need a deep stack. Low priority: the map never competes
      * with reception. */
-    return xTaskCreatePinnedToCore(fetch_task, "map_tiles", 10240, NULL, 2, &worker, 1) == pdPASS ? ESP_OK
-                                                                                                 : ESP_ERR_NO_MEM;
+    return xTaskCreatePinnedToCoreWithCaps(fetch_task, "map_tiles", 10240, NULL, 2, &worker, 1,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 /* The slot holding this tile, else the least recently wanted one to reuse. */

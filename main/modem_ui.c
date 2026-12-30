@@ -6,7 +6,9 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "modem_session.h"
 #include "modem_status.h"
@@ -86,6 +88,8 @@ esp_err_t modem_ui_init(void)
 
 esp_err_t modem_ui_start(void)
 {
-    return xTaskCreatePinnedToCore(ui_task, "psk_ui", 8192, NULL, 2, NULL, 1) == pdPASS ?
+    /* Never writes flash: keep its stack out of the scarce internal RAM. */
+    return xTaskCreatePinnedToCoreWithCaps(ui_task, "psk_ui", 8192, NULL, 2, NULL, 1,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS ?
         ESP_OK : ESP_ERR_NO_MEM;
 }
