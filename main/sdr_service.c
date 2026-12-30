@@ -37,6 +37,8 @@ static bool s_replay_source,s_replay_reserved;
 static uint32_t s_replay_processed,s_replay_sequence;
 static uint32_t s_callback_sequence, s_generation = 1;
 static sdr_config_t s_active;
+#define FFT_DECIMATION 28
+#define SCAN_FFT_DECIMATION 8
 static uint32_t s_active_generation, s_active_rf, s_last_sequence;
 static int64_t s_settle_until, s_last_samples;
 static uint32_t s_scan_hz, s_scan_index, s_scan_frames;
@@ -76,8 +78,10 @@ static uint32_t replay_begin(const sdr_record_info_t *info,sdr_mode_t mode)
     lock();
     if(s_status.tx_busy||!s_replay_reserved){unlock();return 0;}
     s_replay_source=true;s_replay_processed=s_replay_sequence=0;
+    /* Listening and hardware calibration settings are not part of a capture. */
     unsigned volume=s_status.config.volume;
-    s_status.config=info->config;s_status.config.mode=mode;s_status.config.enabled=true;
+    int gain=s_status.config.gain_tenths_db,ppm=s_status.config.ppm;
+    s_status.config=info->config;s_status.config.gain_tenths_db=gain;s_status.config.ppm=ppm;s_status.config.mode=mode;s_status.config.enabled=true;
     s_status.config.decode=false;s_status.config.monitor=sdr_mode_has_audio(mode);s_status.config.volume=volume;
     s_status.generation=++s_generation;++s_status.view_generation;s_status.streaming=false;
     uint32_t generation=s_generation;unlock();return generation;
@@ -248,7 +252,8 @@ static void request_tune(uint32_t rf)
 {
     uint32_t hardware;
     if (!sdr_hardware_frequency(&s_active, rf, &hardware)) return;
-    rtlsdr_config_t radio = {.center_freq_hz = hardware, .sample_rate_hz = sdr_sample_rate(s_active.mode),
+    rtlsdr_config_t radio = {.center_freq_hz = sdr_ppm_corrected(hardware, s_active.ppm),
+        .sample_rate_hz = sdr_sample_rate(s_active.mode), .tuner_gain_tenths_db = s_active.gain_tenths_db,
         .baseband_init = true, .frontend = s_active.frontend, .generation = s_active_generation};
     s_active_rf = rf; s_have_sequence = false;
     s_tune_pending=!s_replay_source;s_scan_frames=0;
@@ -273,6 +278,9 @@ static void worker(void *arg)
             s_ook_floor=0.01f;s_ook_peak=0.05f;s_ook_frame_count=0;
             sdr_demod_init(s_demod, s_active.mode, pcm_received, NULL);
             adsb_receiver_reset(s_adsb);
+            /* The scanner waits for several lines per hop; emit them faster there. */
+            dsp_waterfall_set_line_decimation(s_fft,
+                s_active.mode==SDR_SCANNER?SCAN_FFT_DECIMATION:FFT_DECIMATION);
             lock(); memset(s_aircraft, 0, sizeof(s_aircraft));
             s_status.ook_frames=s_status.ook_pulses=0;s_status.pulses_text[0]=0;s_ook_last_frame=0;
             if(!keep_scan){
@@ -379,9 +387,9 @@ esp_err_t sdr_service_init(void)
     s_scan_seen=heap_caps_calloc(SDR_FFT_BINS,1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     s_demod = heap_caps_calloc(1, sizeof(*s_demod), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!s_free || !s_iq || !s_decode || !s_monitor || !pool || !s_demod || !s_scan_seen || !s_phone) {
-        ESP_LOGE(TAG, "SDR allocation failed: queues=%d/%d/%d/%d IQ=%d record=%d demod=%d internal=%u largest=%u",
+        ESP_LOGE(TAG, "SDR allocation failed: queues=%d/%d/%d/%d IQ=%d demod=%d internal=%u largest=%u",
                  s_free != NULL, s_iq != NULL, s_decode != NULL, s_monitor != NULL,
-                 pool != NULL, 0, s_demod != NULL,
+                 pool != NULL, s_demod != NULL,
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
         return ESP_ERR_NO_MEM;
@@ -389,7 +397,7 @@ esp_err_t sdr_service_init(void)
     const sdr_replay_callbacks_t playback={replay_begin,replay_push,replay_drained,replay_end};
     esp_err_t storage=sdr_storage_init(&playback);if(storage!=ESP_OK)return storage;
     for (unsigned n = 0; n < IQ_BLOCKS; ++n) { iq_block_t *block = pool + n; xQueueSend(s_free, &block, 0); }
-    dsp_waterfall_config_t fft = {.fft_size = SDR_FFT_BINS, .fft_line_decimation = 28,
+    dsp_waterfall_config_t fft = {.fft_size = SDR_FFT_BINS, .fft_line_decimation = FFT_DECIMATION,
         .average_shift = 1, .db_min = -85, .db_max = -15};
     esp_err_t ret = dsp_waterfall_create(&fft, fft_received, NULL, &s_fft);
     if (ret != ESP_OK) return ret;
@@ -414,7 +422,8 @@ static bool configure_locked(const sdr_config_t *c, char *error, size_t size)
     const sdr_config_t *old=&s_status.config;
     bool retune=s_replay_source || c->enabled!=old->enabled || c->decode!=old->decode || c->mode!=old->mode ||
         c->frontend!=old->frontend || c->frequency_hz!=old->frequency_hz || c->converter_hz!=old->converter_hz ||
-        c->scan_start_hz!=old->scan_start_hz || c->scan_stop_hz!=old->scan_stop_hz;
+        c->scan_start_hz!=old->scan_start_hz || c->scan_stop_hz!=old->scan_stop_hz ||
+        c->gain_tenths_db!=old->gain_tenths_db || c->ppm!=old->ppm;
     if ((sdr_storage_record_busy() || s_replay_reserved) && retune) {
         if (error && size) snprintf(error, size, "Stop SD capture/replay before retuning");
         return false;
@@ -428,6 +437,12 @@ static bool configure_locked(const sdr_config_t *c, char *error, size_t size)
         s_status.ook_frames=s_status.ook_pulses=0;s_status.pulses_text[0]=0;s_ook_last_frame=0;
     }
     return true;
+}
+void sdr_service_get_config(sdr_config_t *config)
+{
+    memset(config,0,sizeof(*config));
+    if(!s_lock)return;
+    lock();*config=s_status.config;unlock();
 }
 bool sdr_service_configure(const sdr_config_t *c, char *error, size_t size)
 {

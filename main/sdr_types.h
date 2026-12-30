@@ -7,6 +7,8 @@
 #define SDR_AUDIO_RATE 48000U
 #define SDR_FFT_BINS 512U
 #define SDR_RECORD_LIMIT (512U * 1024U)
+#define SDR_MAX_GAIN_TENTHS_DB 496
+#define SDR_MAX_PPM 200
 
 typedef enum {
     SDR_USB, SDR_LSB, SDR_AM, SDR_WFM, SDR_NFM, SDR_WATERFALL,
@@ -20,6 +22,8 @@ typedef struct {
     uint32_t frequency_hz, converter_hz;
     uint32_t scan_start_hz, scan_stop_hz;
     unsigned volume;
+    int gain_tenths_db; /* tuner gain in 0.1 dB; 0 = automatic */
+    int ppm;            /* crystal error correction, parts per million */
 } sdr_config_t;
 
 const char *sdr_mode_name(sdr_mode_t mode);
@@ -28,3 +32,5 @@ bool sdr_config_validate(const sdr_config_t *config, char *error, size_t size);
 bool sdr_hardware_frequency(const sdr_config_t *config, uint32_t rf_hz, uint32_t *hardware_hz);
 bool sdr_mode_has_audio(sdr_mode_t mode);
 uint32_t sdr_sample_rate(sdr_mode_t mode);
+/* Frequency to program so that a crystal off by `ppm` lands on `hz`. */
+uint32_t sdr_ppm_corrected(uint32_t hz, int ppm);

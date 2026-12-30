@@ -1,6 +1,8 @@
 #include "rx_web.h"
 #include "sdr_web.h"
 #include "sdr_audio_wifi.h"
+#include "device_auth.h"
+#include "ota_update.h"
 #include "transport.h"
 #include <errno.h>
 #include <inttypes.h>
@@ -253,10 +255,13 @@ static esp_err_t image_handler(httpd_req_t *req)
 
 static esp_err_t start_ap(void)
 {
-    const size_t ssid_len = strlen(CONFIG_PSK_AP_SSID), pass_len = strlen(CONFIG_PSK_AP_PASSWORD);
-    if (!ssid_len || ssid_len > 32 || pass_len < 8 || pass_len > 63) return ESP_ERR_INVALID_ARG;
     esp_err_t err = nvs_flash_init();
     if (err != ESP_OK) return err; /* Preserve NVS on version/space errors. */
+    device_auth_info_t auth;
+    /* Without per-device credentials there is no access point at all. */
+    if ((err = device_auth_init(CONFIG_PSK_AP_SSID)) != ESP_OK || !device_auth_get(&auth))
+        return err != ESP_OK ? err : ESP_FAIL;
+    const size_t ssid_len = strlen(auth.ssid), pass_len = strlen(auth.password);
     if ((err = esp_netif_init()) != ESP_OK) return err;
     err = esp_event_loop_create_default();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
@@ -265,8 +270,8 @@ static esp_err_t start_ap(void)
     if ((err = esp_wifi_init(&init)) != ESP_OK) return err;
     if ((err = esp_wifi_set_storage(WIFI_STORAGE_RAM)) != ESP_OK) return err;
     wifi_config_t config = {0};
-    memcpy(config.ap.ssid, CONFIG_PSK_AP_SSID, ssid_len);
-    memcpy(config.ap.password, CONFIG_PSK_AP_PASSWORD, pass_len);
+    memcpy(config.ap.ssid, auth.ssid, ssid_len);
+    memcpy(config.ap.password, auth.password, pass_len);
     config.ap.ssid_len = ssid_len;
     config.ap.channel = CONFIG_PSK_AP_CHANNEL;
     config.ap.max_connection = 4;
@@ -282,6 +287,7 @@ static void web_task(void *arg)
     esp_err_t err = start_ap();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "AP startup failed: %s; check C6 ESP-Hosted firmware/SDIO. RX continues.", esp_err_to_name(err));
+        ota_update_confirm(false);
         vTaskDeleteWithCaps(NULL);
         return;
     }
@@ -289,6 +295,8 @@ static void web_task(void *arg)
     config.core_id = 1;
     config.task_priority = 3;
     config.stack_size = 8192;
+    /* The update handler writes flash, so the stack must not land in SPM. */
+    config.task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA;
     config.max_open_sockets = 5;
     config.max_uri_handlers = 24;
     config.lru_purge_enable = true;
@@ -304,16 +312,21 @@ static void web_task(void *arg)
         {.uri = "/api/image", .method = HTTP_GET, .handler = image_handler},
     };
     for (size_t i = 0; err == ESP_OK && i < sizeof(routes)/sizeof(routes[0]); ++i)
-        err = httpd_register_uri_handler(server, &routes[i]);
+        err = device_auth_register(server, &routes[i]);
     if (err == ESP_OK) err = sdr_web_register(server);
+    if (err == ESP_OK) err = ota_update_register(server);
+    bool healthy = err == ESP_OK;
     if (err != ESP_OK) {
         if (server) httpd_stop(server);
         ESP_LOGE(TAG, "HTTP startup failed: %s", esp_err_to_name(err));
     } else {
-        ESP_LOGI(TAG, "AP %s ready; Android device API at 192.168.4.1 (no web pages)", CONFIG_PSK_AP_SSID);
+        ESP_LOGI(TAG, "AP ready; Android device API at 192.168.4.1 (credentials on screen or 'SDR PAIR')");
         esp_err_t audio=sdr_audio_wifi_start();
-        if(audio!=ESP_OK)ESP_LOGE(TAG,"Wi-Fi audio startup failed: %s",esp_err_to_name(audio));
+        if(audio!=ESP_OK){ESP_LOGE(TAG,"Wi-Fi audio startup failed: %s",esp_err_to_name(audio));healthy=false;}
     }
+    /* A new image must survive a while, not just start, before it is kept. */
+    if (healthy) vTaskDelay(pdMS_TO_TICKS(30000));
+    ota_update_confirm(healthy);
     vTaskDeleteWithCaps(NULL);
 }
 

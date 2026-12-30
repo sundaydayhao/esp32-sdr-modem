@@ -165,4 +165,7 @@ static const char *const ui_strings[][2]={
     {"SD replay complete / select another file or return to RF","SD 重放已完成 / 可选择其他文件或返回射频"},
     {"Stop SD capture/replay before retuning","请先停止 SD 录制或重放，再调整频率"},
     {"Select live reception before tuning RF.","请先切换到实时接收模式，再调整射频频率。"},
+    {"Tap to view phone connection settings","点按查看手机连接参数"},
+    {"Wi-Fi %s    WPA2 %s    Access code %s","无线 %s    WPA2 %s    安全码 %s"},
+    {"Wi-Fi is not ready","无线连接未就绪"},
 };

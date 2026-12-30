@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "audio_decim.h"
+#include "dsp_kernels.h"
 #include "audio_input.h"
 #include "board_config.h"
 #include "display.h"
@@ -684,6 +685,10 @@ static void ui_task(void *arg)
 
 void app_main(void)
 {
+    /* Build the shared FFT table before any task can use it. */
+    if (!dsp_fft_init()) {
+        ESP_LOGE(TAG, "FFT table init failed");
+    }
     ESP_ERROR_CHECK(display_init());
     ESP_ERROR_CHECK(ui_init());
     ESP_ERROR_CHECK(transport_init(TRANSPORT_MODE_USB_SERIAL));

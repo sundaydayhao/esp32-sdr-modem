@@ -55,7 +55,7 @@ public final class MainActivity extends Activity {
     private void schedulePoll(long delay){main.removeCallbacks(poll);if(active)main.postDelayed(poll,delay);}
 
     @Override public void onCreate(Bundle saved){
-        super.onCreate(saved);copy=new UiText(this);api=new DeviceApi(this,getPreferences(0).getString("device","192.168.4.1"));
+        super.onCreate(saved);copy=new UiText(this);api=new DeviceApi(this,getPreferences(0).getString("device","192.168.4.1"));api.setCode(getPreferences(0).getString("code",""));
         if(BuildConfig.DEBUG&&getIntent().hasExtra("test_endpoint")){api.setAddress(getIntent().getStringExtra("test_endpoint"));simulation=true;}
         build();
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
@@ -171,7 +171,7 @@ public final class MainActivity extends Activity {
     private void restoreSelection(){selection=state.optBoolean("replay_source")?10:config.optInt("mode",3);fillFields();layoutMode();}
     private void pollDevice(int epoch){
         try{
-            JSONObject info=null;if(!connected){info=api.get("/api/info");if(!"sdr-studio".equals(info.optString("product"))||info.optInt("api_version")!=1)throw new IOException("设备类型或 API 版本不匹配");}
+            JSONObject info=null;if(!connected){info=api.get("/api/info");if(!"sdr-studio".equals(info.optString("product"))||info.optInt("api_version")!=2)throw new IOException("设备类型或 API 版本不匹配");}
             JSONObject s=api.get("/api/sdr");JSONArray planes=s.optJSONObject("config").optInt("mode")==6?api.get("/api/aircraft").optJSONArray("aircraft"):null;
             JSONArray available=null;JSONObject ms=null;DeviceApi.Received rx=null;byte[] bmp=null;
             if(page==1){if(modemModes.length()==0)available=api.array("/api/modes");ms=api.get("/api/status");
@@ -182,7 +182,7 @@ public final class MainActivity extends Activity {
                 if(infoFinal!=null)simulation=simulation||"simulation".equals(infoFinal.optString("source"));
                 update(s,initial);if(planesFinal!=null)updateAircraft(planesFinal);if(modemFinal!=null)updateModem(modemFinal,modesFinal,rxFinal,bmpFinal);
                 connection.setText((simulation?"HOST TEST · ":"已连接 · ")+api.address());connection.setTextColor(ACCENT);if(initial)notice.setText(simulation?"HOST TEST / 模拟接口，非实物接收":"设备已连接，显示真实接收状态");enableControls();});
-        }catch(Exception e){main.post(()->{if(epoch!=session)return;connected=false;connection.setText("未连接 · "+api.address());connection.setTextColor(0xffedb568);notice.setText("连接失败："+friendly(e)+"。请确认已连接设备热点。");spectrum.stale();map.stale();enableControls();});}
+        }catch(Exception e){main.post(()->{if(epoch!=session)return;connected=false;connection.setText("未连接 · "+api.address());connection.setTextColor(0xffedb568);notice.setText("连接失败："+friendly(e)+"。请确认手机与设备在同一网络，且安全码正确。");spectrum.stale();map.stale();enableControls();});}
         finally{main.post(()->{if(epoch!=session)return;polling=false;schedulePoll(connected?800:2500);});}
     }
     private void update(JSONObject value,boolean force){
@@ -236,10 +236,25 @@ public final class MainActivity extends Activity {
     }
     private void receiverDialog(){LinearLayout box=column();box.setPadding(dp(20),dp(10),dp(20),0);Spinner front=spinner(ReceiverConfig.FRONTENDS);front.setSelection(config.optInt("frontend"));add(box,text("接收前端",14,MUTED));add(box,front);EditText lo=number(String.format(Locale.US,"%.6f",config.optDouble("converter_hz")/1e6));add(box,text("上变频器本振 / MHz",14,MUTED));add(box,lo);CheckBox decode=new CheckBox(this);decode.setText("USB / LSB 数字通信解码");decode.setChecked(config.optBoolean("decode"));add(box,decode);
         new AlertDialog.Builder(this).setTitle("接收设置").setView(box).setNegativeButton("取消",null).setPositiveButton("应用",(d,w)->change(c->{c.put("frontend",front.getSelectedItemPosition());c.put("converter_hz",ReceiverConfig.mhz(lo.getText().toString()));c.put("decode",decode.isChecked());})).show();}
-    private void connectionDialog(){LinearLayout box=column();box.setPadding(dp(20),dp(10),dp(20),0);add(box,text("连接设备热点 ESP32-SDR\n密码：pskmodem32\nApp 通过 Wi-Fi 直接连接设备，无需浏览器。",14,TEXT));EditText address=new EditText(this);address.setSingleLine(true);address.setText(api.address().substring(7));add(box,address);add(box,button("打开 Wi-Fi 设置",()->startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS))));add(box,button("地图来源与许可",()->new AlertDialog.Builder(this).setTitle("地图").setMessage("街道底图：OpenStreetMap\n离线道路和地名：深圳及周边区域\n© OpenStreetMap contributors · ODbL\n飞机坐标：设备实际 ADS-B 接收，WGS84\n联网地图可能使用移动数据；无网时显示已缓存瓦片和离线区域底图。").setPositiveButton("查看许可",(d,w)->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://www.openstreetmap.org/copyright")))).setNegativeButton("关闭",null).show()));
-        new AlertDialog.Builder(this).setTitle("连接设备").setView(box).setNegativeButton("取消",null).setPositiveButton("连接",(d,w)->{try{String value=DeviceApi.validateAddress(address.getText().toString());session++;connected=false;polling=false;commandPending=false;modemModes=new JSONArray();boot="";cursor="0";received.reset();spectrum.stale();map.stale();getPreferences(0).edit().putString("device",value).apply();worker.execute(()->api.setAddress(value));main.removeCallbacks(poll);main.post(poll);enableControls();}catch(Exception e){error(e);}}).show();}
+    private void connectionDialog(){LinearLayout box=column();box.setPadding(dp(20),dp(10),dp(20),0);add(box,text("在开发板屏幕底部点按查看热点名称、密码和安全码。\n先连接该热点，再填写设备地址与安全码。",14,TEXT));EditText address=new EditText(this);address.setSingleLine(true);address.setText(api.address().substring(7));add(box,address);EditText code=new EditText(this);code.setSingleLine(true);code.setHint("安全码（8 位）");code.setText(api.code());add(box,code);add(box,button("固件升级",this::chooseFirmware));add(box,button("打开 Wi-Fi 设置",()->startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS))));add(box,button("地图来源与许可",()->new AlertDialog.Builder(this).setTitle("地图").setMessage("街道底图：OpenStreetMap\n离线道路和地名：深圳及周边区域\n© OpenStreetMap contributors · ODbL\n飞机坐标：设备实际 ADS-B 接收，WGS84\n联网地图可能使用移动数据；无网时显示已缓存瓦片和离线区域底图。").setPositiveButton("查看许可",(d,w)->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://www.openstreetmap.org/copyright")))).setNegativeButton("关闭",null).show()));
+        new AlertDialog.Builder(this).setTitle("连接设备").setView(box).setNegativeButton("取消",null).setPositiveButton("连接",(d,w)->{try{String value=DeviceApi.validateAddress(address.getText().toString());String key=DeviceApi.normalizeCode(code.getText().toString());session++;connected=false;polling=false;commandPending=false;modemModes=new JSONArray();boot="";cursor="0";received.reset();spectrum.stale();map.stale();getPreferences(0).edit().putString("device",value).putString("code",key).apply();worker.execute(()->{api.setAddress(value);api.setCode(key);});main.removeCallbacks(poll);main.post(poll);enableControls();}catch(Exception e){error(e);}}).show();}
+    private void chooseFirmware(){
+        if(!connected||commandPending){notice.setText("请先连接设备，再升级固件");return;}
+        Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("*/*");startActivityForResult(intent,11);
+    }
+    private void updateFirmware(Uri uri){
+        if(!connected||commandPending){notice.setText("升级未开始：设备未连接或正在操作");return;}
+        commandPending=true;notice.setText("正在升级固件，请勿断电或切换网络…");enableControls();int epoch=session;
+        worker.execute(()->{try(InputStream in=getContentResolver().openInputStream(uri)){
+            if(in==null)throw new IOException("无法打开固件文件");
+            ByteArrayOutputStream image=new ByteArrayOutputStream();byte[] block=new byte[8192];int n;
+            while((n=in.read(block))!=-1){if(image.size()+n>4*1024*1024)throw new IOException("固件文件超过 4 MB");image.write(block,0,n);}
+            api.updateFirmware(image.toByteArray());
+            main.post(()->{if(epoch==session){commandPending=false;notice.setText("固件已写入，设备正在重启。重启后保持通电至少 1 分钟。");enableControls();}});
+        }catch(Exception e){main.post(()->{if(epoch==session){commandPending=false;error(e);enableControls();}});}});
+    }
     private void chooseDownload(){if(files.length()==0)return;String[] names=new String[files.length()];for(int i=0;i<names.length;i++)names[i]=files.optJSONObject(i).optString("name");new AlertDialog.Builder(this).setTitle("导出 IQ 与元数据（SigMF ZIP）").setItems(names,(d,n)->{downloadFile=names[n];downloadSize=files.optJSONObject(n).optLong("bytes");Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("application/zip");intent.putExtra(Intent.EXTRA_TITLE,downloadFile.replace(".IQ",".zip"));startActivityForResult(intent,10);}).setNegativeButton("取消",null).show();}
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request!=10||result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();String file=downloadFile;long bytes=downloadSize;if(!connected||commandPending){notice.setText("下载未开始：设备未连接或正在操作");return;}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==11&&result==RESULT_OK&&data!=null&&data.getData()!=null){updateFirmware(data.getData());return;}if(request!=10||result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();String file=downloadFile;long bytes=downloadSize;if(!connected||commandPending){notice.setText("下载未开始：设备未连接或正在操作");return;}
         commandPending=true;notice.setText("正在导出 IQ，请保持 Wi-Fi 连接…");enableControls();int epoch=session;
         worker.execute(()->{try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){if(out==null)throw new IOException("无法打开目标文件");
             JSONObject metadata=api.get("/api/sdr/record-meta?file="+file);String expected=metadata.getJSONObject("global").optString("sdr:crc32");

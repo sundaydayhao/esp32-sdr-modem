@@ -34,6 +34,7 @@ typedef struct {
 } sdr_status_t;
 
 esp_err_t sdr_service_init(void);
+void sdr_service_get_config(sdr_config_t *config);
 bool sdr_service_configure(const sdr_config_t *config, char *error, size_t size);
 typedef struct {
     bool rtl_sdr, decode, busy, replay;

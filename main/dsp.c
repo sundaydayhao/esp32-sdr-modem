@@ -1,4 +1,5 @@
 #include "dsp.h"
+#include "dsp_kernels.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -13,11 +14,10 @@ struct dsp_waterfall {
     dsp_waterfall_line_cb_t line_cb;
     void *line_cb_ctx;
     float *window;
-    float *real;
-    float *imag;
-    float *scratch_real;
-    float *scratch_imag;
+    float *iq;      /* windowed input, interleaved re/im */
+    float *spectrum; /* FFT work buffer, interleaved re/im */
     float *avg_db;
+    uint8_t *bins;
     size_t samples_used;
     size_t fft_windows_seen;
     uint32_t test_phase;
@@ -29,52 +29,6 @@ static const char *TAG = "dsp";
 static bool is_power_of_two(size_t value)
 {
     return value && ((value & (value - 1)) == 0);
-}
-
-static void fft_in_place(float *real, float *imag, size_t n)
-{
-    size_t j = 0;
-    for (size_t i = 1; i < n; i++) {
-        size_t bit = n >> 1;
-        while (j & bit) {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j ^= bit;
-        if (i < j) {
-            float tr = real[i];
-            float ti = imag[i];
-            real[i] = real[j];
-            imag[i] = imag[j];
-            real[j] = tr;
-            imag[j] = ti;
-        }
-    }
-
-    for (size_t len = 2; len <= n; len <<= 1) {
-        float angle = -2.0f * (float)M_PI / (float)len;
-        float wlen_r = cosf(angle);
-        float wlen_i = sinf(angle);
-        for (size_t i = 0; i < n; i += len) {
-            float wr = 1.0f;
-            float wi = 0.0f;
-            for (size_t k = 0; k < len / 2; k++) {
-                size_t even = i + k;
-                size_t odd = even + len / 2;
-                float ur = real[even];
-                float ui = imag[even];
-                float vr = real[odd] * wr - imag[odd] * wi;
-                float vi = real[odd] * wi + imag[odd] * wr;
-                real[even] = ur + vr;
-                imag[even] = ui + vi;
-                real[odd] = ur - vr;
-                imag[odd] = ui - vi;
-                float next_wr = wr * wlen_r - wi * wlen_i;
-                wi = wr * wlen_i + wi * wlen_r;
-                wr = next_wr;
-            }
-        }
-    }
 }
 
 static uint8_t db_to_u8(const dsp_waterfall_t *dsp, float db)
@@ -93,9 +47,10 @@ static uint8_t db_to_u8(const dsp_waterfall_t *dsp, float db)
 static void emit_fft_line(dsp_waterfall_t *dsp)
 {
     const size_t n = dsp->cfg.fft_size;
-    memcpy(dsp->scratch_real, dsp->real, n * sizeof(float));
-    memcpy(dsp->scratch_imag, dsp->imag, n * sizeof(float));
-    fft_in_place(dsp->scratch_real, dsp->scratch_imag, n);
+    memcpy(dsp->spectrum, dsp->iq, 2 * n * sizeof(float));
+    if (!dsp_fft_complex(dsp->spectrum, (int)n)) {
+        return;
+    }
 
     uint8_t *bins = heap_caps_malloc(n, MALLOC_CAP_8BIT);
     if (!bins) {
@@ -104,8 +59,8 @@ static void emit_fft_line(dsp_waterfall_t *dsp)
 
     for (size_t out = 0; out < n; out++) {
         size_t idx = (out + n / 2) & (n - 1);
-        float re = dsp->scratch_real[idx];
-        float im = dsp->scratch_imag[idx];
+        float re = dsp->spectrum[2 * idx];
+        float im = dsp->spectrum[2 * idx + 1];
         float power = (re * re + im * im) / ((float)n * (float)n);
         float db = 10.0f * log10f(power + 1.0e-12f);
         if (dsp->cfg.average_shift > 0) {
@@ -128,6 +83,7 @@ esp_err_t dsp_waterfall_create(const dsp_waterfall_config_t *config,
 {
     ESP_RETURN_ON_FALSE(config && line_cb && out, ESP_ERR_INVALID_ARG, TAG, "bad args");
     ESP_RETURN_ON_FALSE(is_power_of_two(config->fft_size), ESP_ERR_INVALID_ARG, TAG, "FFT size must be power of two");
+    ESP_RETURN_ON_FALSE(dsp_fft_init(), ESP_ERR_NO_MEM, TAG, "FFT table init failed");
     ESP_RETURN_ON_FALSE(config->db_max > config->db_min, ESP_ERR_INVALID_ARG, TAG, "invalid dB range");
 
     dsp_waterfall_t *dsp = calloc(1, sizeof(*dsp));
@@ -138,18 +94,17 @@ esp_err_t dsp_waterfall_create(const dsp_waterfall_config_t *config,
 
     size_t n = dsp->cfg.fft_size;
     dsp->window = heap_caps_malloc(n * sizeof(float), MALLOC_CAP_8BIT);
-    dsp->real = heap_caps_calloc(n, sizeof(float), MALLOC_CAP_8BIT);
-    dsp->imag = heap_caps_calloc(n, sizeof(float), MALLOC_CAP_8BIT);
-    dsp->scratch_real = heap_caps_malloc(n * sizeof(float), MALLOC_CAP_8BIT);
-    dsp->scratch_imag = heap_caps_malloc(n * sizeof(float), MALLOC_CAP_8BIT);
+    dsp->iq = heap_caps_aligned_alloc(16, 2 * n * sizeof(float), MALLOC_CAP_8BIT);
+    dsp->spectrum = heap_caps_aligned_alloc(16, 2 * n * sizeof(float), MALLOC_CAP_8BIT);
     dsp->avg_db = heap_caps_malloc(n * sizeof(float), MALLOC_CAP_8BIT);
-    if (!dsp->window || !dsp->real || !dsp->imag || !dsp->scratch_real || !dsp->scratch_imag || !dsp->avg_db) {
+    dsp->bins = heap_caps_malloc(n, MALLOC_CAP_8BIT);
+    if (!dsp->bins || !dsp->window || !dsp->iq || !dsp->spectrum || !dsp->avg_db) {
         dsp_waterfall_destroy(dsp);
         return ESP_ERR_NO_MEM;
     }
 
+    dsp_window_hann(dsp->window, (int)n);
     for (size_t i = 0; i < n; i++) {
-        dsp->window[i] = 0.5f - 0.5f * cosf(2.0f * (float)M_PI * (float)i / (float)(n - 1));
         dsp->avg_db[i] = (float)dsp->cfg.db_min;
     }
 
@@ -163,12 +118,16 @@ void dsp_waterfall_destroy(dsp_waterfall_t *dsp)
         return;
     }
     heap_caps_free(dsp->window);
-    heap_caps_free(dsp->real);
-    heap_caps_free(dsp->imag);
-    heap_caps_free(dsp->scratch_real);
-    heap_caps_free(dsp->scratch_imag);
+    heap_caps_free(dsp->iq);
+    heap_caps_free(dsp->spectrum);
     heap_caps_free(dsp->avg_db);
+    heap_caps_free(dsp->bins);
     free(dsp);
+}
+
+void dsp_waterfall_set_line_decimation(dsp_waterfall_t *dsp, size_t decimation)
+{
+    if (dsp) dsp->cfg.fft_line_decimation = decimation;
 }
 
 void dsp_waterfall_reset(dsp_waterfall_t *dsp)
@@ -185,8 +144,8 @@ esp_err_t dsp_waterfall_push_iq(dsp_waterfall_t *dsp, const uint8_t *iq, size_t 
     const size_t n = dsp->cfg.fft_size;
     for (size_t i = 0; i + 1 < len; i += 2) {
         size_t pos = dsp->samples_used++;
-        dsp->real[pos] = (((float)iq[i] - 127.5f) / 128.0f) * dsp->window[pos];
-        dsp->imag[pos] = (((float)iq[i + 1] - 127.5f) / 128.0f) * dsp->window[pos];
+        dsp->iq[2 * pos] = (((float)iq[i] - 127.5f) / 128.0f) * dsp->window[pos];
+        dsp->iq[2 * pos + 1] = (((float)iq[i + 1] - 127.5f) / 128.0f) * dsp->window[pos];
         if (dsp->samples_used == n) {
             dsp->fft_windows_seen++;
             size_t decimation = dsp->cfg.fft_line_decimation ? dsp->cfg.fft_line_decimation : 1;

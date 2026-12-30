@@ -1299,6 +1299,23 @@ static esp_err_t rtlsdr_init_tuner(rtlsdr_t *dev)
     return ESP_ERR_NOT_SUPPORTED;
 }
 
+/* Runtime gain change; the initial value is applied by rtlsdr_init_tuner. */
+static esp_err_t rtlsdr_apply_gain(rtlsdr_t *dev)
+{
+    bool r82xx = dev->tuner_type == RTL_TUNER_R82XX && dev->r82xx_init_done;
+    bool fc0012 = dev->tuner_type == RTL_TUNER_FC0012 && dev->fitipower_init_done;
+    bool fc0013 = dev->tuner_type == RTL_TUNER_FC0013 && dev->fitipower_init_done;
+    if (!r82xx && !fc0012 && !fc0013) return ESP_OK;
+    int gain = dev->cfg.tuner_gain_tenths_db;
+    bool manual = gain > 0;
+    ESP_RETURN_ON_ERROR(rtlsdr_set_i2c_repeater(dev, true), TAG, "i2c repeater on");
+    esp_err_t ret = r82xx ? r82xx_set_gain(dev, manual, gain)
+                  : fc0012 ? fc0012_set_gain(dev, manual, gain)
+                           : fc0013_set_gain(dev, manual, gain);
+    (void)rtlsdr_set_i2c_repeater(dev, false);
+    return ret;
+}
+
 static esp_err_t rtlsdr_apply_center_freq(rtlsdr_t *dev, uint32_t center_freq_hz)
 {
     if (!dev->dev_hdl || dev->tuner_type == RTL_TUNER_NONE) {
@@ -1787,9 +1804,11 @@ static void rtlsdr_task(void *arg)
         if (changed) {
             if (!dev->dev_hdl) dev->cfg = requested;
             else if (pause_bulk(dev)) {
+                bool gain_changed = requested.tuner_gain_tenths_db != dev->cfg.tuner_gain_tenths_db;
                 dev->cfg = requested;
                 ret = rtlsdr_apply_sample_rate(dev, requested.sample_rate_hz);
                 if (ret == ESP_OK) ret = rtlsdr_apply_center_freq(dev, requested.center_freq_hz);
+                if (ret == ESP_OK && gain_changed) ret = rtlsdr_apply_gain(dev);
                 if (ret == ESP_OK) ret = rtlsdr_reset_buffer(dev);
                 if (ret == ESP_OK) ret = usb_host_endpoint_clear(dev->dev_hdl, dev->bulk_in_ep);
                 if (ret == ESP_OK) ret = start_bulk_stream(dev);

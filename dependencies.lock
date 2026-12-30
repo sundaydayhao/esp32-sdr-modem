@@ -23,6 +23,16 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 1.1.5
+  espressif/esp-dsp:
+    component_hash: ed9ac175b14e0414399a2b33c525579414b5bad19a2a67b12ea212def96f9a98
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.2'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.8.2
   espressif/esp32_p4_function_ev_board:
     component_hash: e52edf61c2c53729ded4eabf166427d2b8cf5799b09bd4aa823a89327e429f4d
     dependencies:
@@ -352,11 +362,12 @@ dependencies:
       type: service
     version: 9.5.0
 direct_dependencies:
+- espressif/esp-dsp
 - espressif/esp32_p4_function_ev_board
 - espressif/esp_hosted
 - espressif/esp_lcd_touch
 - espressif/esp_wifi_remote
 - idf
-manifest_hash: 69b07f68c503ab753b855813011e793f09e10ebe9dabd75722695b770a81227b
+manifest_hash: 104b55814c3f4e71e85fe88043fab69b4aced15caa65916d0f9d1a2b10185316
 target: esp32p4
 version: 2.0.0

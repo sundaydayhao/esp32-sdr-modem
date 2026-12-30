@@ -30,7 +30,7 @@ public class NativeUiTest {
         server=new FixtureServer();base="http://127.0.0.1:"+server.socket.getLocalPort();
         server.handler=exchange->{try {
             String path=exchange.path;JSONObject reply;
-            if(path.equals("/api/info"))reply=new JSONObject("{\"product\":\"sdr-studio\",\"api_version\":1,\"source\":\"simulation\"}");
+            if(path.equals("/api/info"))reply=new JSONObject("{\"product\":\"sdr-studio\",\"api_version\":2,\"source\":\"simulation\"}");
             else if(path.equals("/api/sdr")){
                 if(exchange.method.equals("POST")){
                     JSONObject c=new JSONObject(new String(exchange.body,StandardCharsets.UTF_8));

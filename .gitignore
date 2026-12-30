@@ -42,3 +42,6 @@ tools/captures/*.wav
 
 
 .magic-lamp-cache/
+
+# Signing keys must never be committed
+*.pem

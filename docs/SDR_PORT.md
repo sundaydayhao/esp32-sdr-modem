@@ -83,7 +83,8 @@ LCD 顶部为“SDR 工作台”，两页为“RTL-SDR”和“PSK Modem”。�
 | `GET /api/aircraft` | 最多 24 架飞机及报文/位置年龄、可用坐标、呼号/高度/速度/航向 |
 | `GET /api/presets` | 中国大陆接收参考目录 |
 | `GET /api/sdr` | 配置、实际频率、USB、IQ/PCM 丢弃、FFT、波形、扫描和 SD 状态 |
-| `POST /api/sdr` | 完整接收配置，沿用固件范围校验和 TX/录制互锁 |
+| `GET /api/sdr?lite=1` | 同上，但省略 `waveform`、`fft`、`scan`、`sd_files`，用于轻量轮询 |
+| `POST /api/sdr` | 完整接收配置，沿用固件范围校验和 TX/录制互锁；可选 `gain_tenths_db`（0 为自动，最大 496）与 `ppm`（-200..200），不传则保持当前值 |
 | `POST /api/sdr/record` | `{"action":"start"}` / `{"action":"stop"}` |
 | `GET /api/sdr/record?file=IQ000001.IQ` | 指定 SD 文件的 CU8 流 |
 | `GET /api/sdr/record-meta?file=IQ000001.IQ` | SigMF 元信息，含 `sdr:crc32` 和 `sdr:sample_gaps` |
@@ -312,3 +313,15 @@ IQ/Scan 或频谱重放会关闭监听，原 LCD/Web 切换到 WFM 时没有重�
 2026-09-10 已使用实物接收棒验证 FM/ADS-B 链路，范围和测量见上节。仍需指定前端的 V4/Direct-Q/变频器调谐、SSB 听感与频偏、更长时间 SD 满卡/拔卡恢复，以及 LCD/Wi-Fi/录制并行压力测试；未接上变频器的本轮结果不证明短波接收性能。
 
 短波链路仍需真实电台和 fldigi 双向音频验证。MFSK16 完整收发、Olivia、FreeDV 700D/700E、宽带立体声/RDS、已命名传感器协议、超过 288 kS/s 的宽带 IQ 录制等不在当前已实现列表中。
+
+## 接收增益、频偏校正与音频 AGC
+
+- 串口：`SDR GAIN <0..496>`（单位 0.1 dB，0 为自动）、`SDR PPM <-200..200>`。两项在重启后恢复默认值 0。
+- AM/USB/LSB 解调输出带峰值 AGC（瞬时起控、0.5 s 释放、最大增益 200 倍）；FM 不使用。
+- WFM 鉴频前有约 100 kHz 信道滤波；NFM、AM 抽取滤波截止为 10 kHz、8 kHz。
+
+## DSP 运算与 esp-dsp
+
+- 瀑布图与音频频谱的 FFT、窗函数、SDR 解调 FIR、48/8 kHz 语音重采样经 `main/dsp_kernels.h` 调用 `espressif/esp-dsp`；PC 端测试走同一头文件里的 C 实现。
+- `CONFIG_DSP_MAX_FFT_SIZE` 必须不小于 8192（音频频谱的点数）。
+- PSK 解调内的 FIR、RsID 的 Goertzel、`audio_decim` 的 7 阶整数滤波仍为自有实现。

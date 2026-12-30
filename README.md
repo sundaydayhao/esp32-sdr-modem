@@ -47,7 +47,7 @@
 
 当前固件只提供设备 API，已移除 `/`、`/sdr`、`/modem` 网页。手机使用 `mobile/android` 的原生 Java App，无 WebView。
 
-1. 安装 `build/android/sdr-studio-0.1.0-debug.apk`，连接热点 **ESP32-SDR**（密码 `pskmodem32`）；手机提示 WLAN 无互联网时选择继续使用。
+1. 安装 `build/android/sdr-studio-0.1.0-debug.apk`，连接设备热点 `ESP32-SDR-xxxx`（名称、密码和安全码在开发板屏幕底部点按查看，见 [安全与升级](docs/SECURITY_OTA.md)）；手机提示 WLAN 无互联网时选择继续使用。
 2. 打开“SDR 工作台”，默认设备地址 `192.168.4.1`，连接后显示真实状态并直接控制板子。
 3. 手机支持接收模式、频率、频谱/瀑布图、ADS-B 地图及列表、Sub-GHz、扫描、SD 录制/重放，以及数字通信接收设置、文本/图像/Codec2 诊断。
 4. “导出 IQ”通过系统文件选择器保存 ZIP，包含同名 `.sigmf-data` 和 `.sigmf-meta`，校验字节数与 CRC。SD 原文件仍保留。CU8 是交错无符号 8-bit I/Q，不是 WAV。

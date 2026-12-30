@@ -28,6 +28,8 @@ esp_err_t dsp_waterfall_create(const dsp_waterfall_config_t *config,
 
 void dsp_waterfall_destroy(dsp_waterfall_t *dsp);
 void dsp_waterfall_reset(dsp_waterfall_t *dsp);
+/* Emit one line per `decimation` FFT windows. Call from the pushing task. */
+void dsp_waterfall_set_line_decimation(dsp_waterfall_t *dsp, size_t decimation);
 esp_err_t dsp_waterfall_push_iq(dsp_waterfall_t *dsp, const uint8_t *iq, size_t len);
 void dsp_waterfall_generate_test_line(dsp_waterfall_t *dsp);
 

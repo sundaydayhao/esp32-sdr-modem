@@ -4,6 +4,8 @@
 #include "adsb.h"
 #include "psk_tx.h"
 #include "psk_rx.h"
+#include "dsp.h"
+#include "spectrum.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -41,9 +43,16 @@ static double tone_power(double hz)
     double r=0,q=0; for(size_t i=4000;i<audio_count;i++){double a=2*PI*hz*i/48000;r+=audio[i]*cos(a);q+=audio[i]*sin(a);}
     return (r*r+q*q)/((audio_count-4000.0)*(audio_count-4000.0));
 }
-static void feed_tone(sdr_mode_t mode,int sign)
+static double dither(void)
 {
-    audio_count=0; assert(sdr_demod_init(&demod,mode,pcm,NULL));
+    static uint32_t state=1;state=state*1664525u+1013904223u;
+    return ((state>>16)/65536.0-.5)*.01;
+}
+/* level scales the RF amplitude; interferer adds a second carrier (relative to
+ * the wanted one) at +16 kHz, i.e. just outside an NFM channel. */
+static void feed(sdr_mode_t mode,int sign,double level,double interferer,bool agc)
+{
+    audio_count=0; assert(sdr_demod_init(&demod,mode,pcm,NULL));demod.agc=demod.agc&&agc;
     uint8_t bytes[202]; double phase=0;
     for(unsigned n=0;n<288000;){
         unsigned pairs=101;if(n+pairs>288000)pairs=288000-n;
@@ -52,12 +61,43 @@ static void feed_tone(sdr_mode_t mode,int sign)
             if(mode==SDR_WFM||mode==SDR_NFM) phase+=2*PI*(mode==SDR_WFM?35000:2500)*sin(a)/288000;
             else phase=sign*a;
             if(mode==SDR_AM){phase=0;amp=.45*(1+.5*sin(a));}
-            bytes[k*2]=u8(amp*cos(phase));bytes[k*2+1]=u8(amp*sin(phase));
+            double other=2*PI*16000*n/288000;amp*=level;
+            /* A weak input only spans a couple of ADC codes: dither it like
+             * receiver noise would, or quantization harmonics dominate. */
+            double noise_i=level<1?dither():0,noise_q=level<1?dither():0;
+            bytes[k*2]=u8(amp*(cos(phase)+interferer*cos(other))+noise_i);
+            bytes[k*2+1]=u8(amp*(sin(phase)+interferer*sin(other))+noise_q);
         }
         /* Deliberately split between I and Q to exercise byte-fragment state. */
         sdr_demod_push(&demod,bytes,1);sdr_demod_push(&demod,bytes+1,pairs*2-1);
     }
     assert(audio_count==48000);
+}
+/* AGC off: level-dependent measurements need the fixed audio gain. */
+static void feed_tone(sdr_mode_t mode,int sign){feed(mode,sign,1,0,false);}
+static int peak(void)
+{
+    int top=0;for(size_t i=4000;i<audio_count;i++)if(abs(audio[i])>top)top=abs(audio[i]);
+    return top;
+}
+static void check_weak_signal(void)
+{
+    const int modes[]={SDR_USB,SDR_LSB,SDR_AM};
+    for(unsigned k=0;k<3;k++){
+        int sign=modes[k]==SDR_LSB?-1:1;
+        feed(modes[k],sign,.03,0,false);int fixed=peak();
+        feed(modes[k],sign,.03,0,true);int weak=peak();
+        assert(tone_power(1000)>tone_power(3000)*30);
+        feed(modes[k],sign,1,0,true);int strong=peak();
+        printf("%s AGC peak: weak %d (fixed gain %d), strong %d\n",sdr_mode_name(modes[k]),weak,fixed,strong);
+        assert(fixed<1000&&weak>5000&&strong>8000&&strong<13000);
+    }
+    feed(SDR_NFM,1,.4,1.2,false);
+    double share=tone_power(1000)*2/energy();
+    printf("NFM with stronger +16 kHz carrier: tone share %.2f\n",share);
+    assert(share>.97);
+    feed(SDR_WFM,1,.08,0,false);assert(tone_power(1000)>tone_power(3000)*10);
+    puts("PASS weak signal AGC and NFM adjacent-carrier rejection");
 }
 static void check_demod(void)
 {
@@ -77,7 +117,7 @@ static void check_demod(void)
 static const char payload[]="<SDR-BEGIN> Codec2 + PSK125R via USB/LSB IQ. 0123456789 <SDR-END>";
 static size_t source_pos;
 static int fetch(void *ctx){(void)ctx;if(source_pos<40){source_pos++;return ' ';}size_t n=source_pos++-40;return n<strlen(payload)?payload[n]:' ';}
-static void check_modem(sdr_mode_t mode)
+static void check_modem(sdr_mode_t mode,double level)
 {
     psk_tx_t *tx=calloc(1,sizeof(*tx));assert(tx);psk_tx_init(tx,48000);source_pos=0;decoded_count=0;decoded[0]=0;
     psk_rx_config_t c={.mode=PSK_MODE_PSK125R,.sample_rate_hz=48000,.rx_tone_hz=1800,.squelch=20,.afc_enabled=1,.squelch_enabled=0};
@@ -86,7 +126,7 @@ static void check_modem(sdr_mode_t mode)
     for(unsigned b=0;b<48000*30/256;b++){
         int16_t samples[256];uint8_t iq[256*12];size_t count=psk_tx_generate(tx,samples,256);assert(count==256);
         for(unsigned n=0;n<count;n++)for(unsigned k=0;k<6;k++){
-            iq[(n*6+k)*2]=u8(samples[n]/40000.0);iq[(n*6+k)*2+1]=128;
+            iq[(n*6+k)*2]=u8(samples[n]/40000.0*level);iq[(n*6+k)*2+1]=128;
         }
         sdr_demod_push(&demod,iq,sizeof(iq));if(strstr(decoded,"<SDR-END>"))break;
     }
@@ -132,7 +172,14 @@ static void check_config(void)
     c.frontend=SDR_UPCONVERTER;c.converter_hz=125000000;assert(sdr_config_validate(&c,error,sizeof(error)));
     assert(sdr_hardware_frequency(&c,c.frequency_hz,&hz)&&hz==132074000);
     c.mode=SDR_ADSB;assert(!sdr_config_validate(&c,error,sizeof(error)));c.frontend=SDR_TUNER;c.frequency_hz=1090000000;assert(sdr_config_validate(&c,error,sizeof(error)));
-    c.decode=true;assert(!sdr_config_validate(&c,error,sizeof(error)));puts("PASS RF input/range and ADS-B/decode validation");
+    c.decode=true;assert(!sdr_config_validate(&c,error,sizeof(error)));
+    c=(sdr_config_t){.mode=SDR_WFM,.frontend=SDR_TUNER,.frequency_hz=100000000,.gain_tenths_db=496,.ppm=-200};
+    assert(sdr_config_validate(&c,error,sizeof(error)));
+    c.gain_tenths_db=497;assert(!sdr_config_validate(&c,error,sizeof(error)));c.gain_tenths_db=-1;assert(!sdr_config_validate(&c,error,sizeof(error)));
+    c.gain_tenths_db=0;c.ppm=201;assert(!sdr_config_validate(&c,error,sizeof(error)));
+    assert(sdr_ppm_corrected(100000000,0)==100000000&&sdr_ppm_corrected(100000000,50)==99995000);
+    assert(sdr_ppm_corrected(1090000000,-50)==1090054502);
+    puts("PASS RF input/range and ADS-B/decode validation");
 }
 static void check_sd_record(void)
 {
@@ -248,4 +295,44 @@ static void check_phone_audio(void)
     f.count=513;assert(!sdr_audio_encode(&f,0,1,wire,sizeof(wire)));
     puts("PASS WFM phone audio: production demod PCM exact wire round trip, generation/mute reset, bounded oldest-drop and stale expiry");
 }
-int main(void){check_config();check_sd_record();check_record();check_map();check_scan();check_demod();check_phone_audio();check_adsb();check_modem(SDR_USB);check_modem(SDR_LSB);puts("PASS SDR host checks");return 0;}
+static uint8_t s_line[512];
+static unsigned s_lines;
+static void on_line(const uint8_t *bins,size_t count,void *context)
+{
+    (void)context;assert(count==sizeof(s_line));memcpy(s_line,bins,count);++s_lines;
+}
+/* Both FFT displays: a single tone must land in the expected bin, which also
+ * fixes the interleaved layout, bin order and level scaling. */
+static void check_spectra(void)
+{
+    const dsp_waterfall_config_t cfg={.fft_size=512,.fft_line_decimation=1,.db_min=-85,.db_max=-15};
+    dsp_waterfall_t *w=NULL;
+    assert(dsp_waterfall_create(&cfg,on_line,NULL,&w)==ESP_OK);
+    for(int offset=-100;offset<=100;offset+=200){
+        uint8_t iq[1024];
+        for(unsigned n=0;n<512;n++){
+            const float a=6.2831853f*offset*n/512;
+            iq[2*n]=(uint8_t)lrintf(127.5f+64*cosf(a));iq[2*n+1]=(uint8_t)lrintf(127.5f+64*sinf(a));
+        }
+        assert(dsp_waterfall_push_iq(w,iq,sizeof(iq))==ESP_OK);
+        unsigned peak=0;for(unsigned n=1;n<512;n++)if(s_line[n]>s_line[peak])peak=n;
+        /* Amplitude 0.5 with a Hann window is about -12 dB: above db_max. */
+        assert(peak>=(unsigned)(255+offset)&&peak<=(unsigned)(257+offset));
+        assert(s_line[256+offset]==255&&s_line[256-offset]==0);
+    }
+    assert(s_lines==2);dsp_waterfall_destroy(w);
+
+    static int16_t audio[SPECTRUM_BLOCK_SAMPLES];
+    static spectrum_t spectrum;
+    unsigned sample=0;spectrum_reset();
+    for(unsigned block=0;block<SPECTRUM_FFT_SIZE/SPECTRUM_BLOCK_SAMPLES;block++){
+        for(unsigned n=0;n<SPECTRUM_BLOCK_SAMPLES;n++,sample++)
+            audio[n]=(int16_t)(16384*sinf(6.2831853f*1500*sample/8000));
+        spectrum_analyze(audio,SPECTRUM_BLOCK_SAMPLES,8000,&spectrum);
+    }
+    printf("Audio spectrum: peak %d Hz %.2f dBFS\n",spectrum.peak_hz,spectrum.peak_dbfs);
+    assert(spectrum.peak_hz>=1499&&spectrum.peak_hz<=1501);
+    assert(fabsf(spectrum.peak_dbfs+6.02f)<0.2f);
+    puts("PASS waterfall and audio spectrum FFT");
+}
+int main(void){check_spectra();check_config();check_sd_record();check_record();check_map();check_scan();check_demod();check_weak_signal();check_phone_audio();check_adsb();check_modem(SDR_USB,1);check_modem(SDR_LSB,1);check_modem(SDR_USB,.05);check_modem(SDR_LSB,.05);puts("PASS SDR host checks");return 0;}

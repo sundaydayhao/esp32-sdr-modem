@@ -53,6 +53,7 @@ bool sdr_service_replay_start(const char *file,sdr_mode_t mode,char *error,size_
     snprintf(mock_sdr.sd.message,sizeof(mock_sdr.sd.message),"SD replay / recorded IQ, not live RF");
     ++mock_sdr.generation;return true;
 }
+bool device_auth_get(device_auth_info_t *info){(void)info;return false;}
 void sdr_service_replay_stop(void){mock_sdr.replaying=false;mock_sdr.config.enabled=false;mock_sdr.sd.state=SDR_SD_IDLE;}
 
 static uint16_t framebuffer[1024 * 600], draw_buffer[1024 * 50];

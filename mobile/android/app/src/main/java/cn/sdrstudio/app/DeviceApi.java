@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 final class DeviceApi {
     private final ConnectivityManager connectivity;
     private volatile String base;
+    private volatile String code="";
     DeviceApi(Context context, String address) {
         connectivity=(ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
         setAddress(address);
@@ -32,6 +33,14 @@ final class DeviceApi {
     }
     void setAddress(String address){base=validateAddress(address);}
     String address(){return base;}
+    /** The access code shown on the device screen; required by everything except /api/info. */
+    static String normalizeCode(String input){
+        String value=input.trim().toLowerCase(java.util.Locale.ROOT);
+        if(!value.matches("[23456789abcdefghjkmnpqrstuvwxyz]{8}"))throw new IllegalArgumentException("安全码为设备屏幕上显示的 8 位字符");
+        return value;
+    }
+    void setCode(String value){code=value;}
+    String code(){return code;}
     DatagramSocket openAudioSocket() throws IOException {
         InetAddress target=InetAddress.getByName(URI.create(base).getHost());
         DatagramSocket socket=new DatagramSocket();
@@ -61,7 +70,9 @@ final class DeviceApi {
         }
         if(connection==null)connection=url.openConnection();
         HttpURLConnection c=(HttpURLConnection)connection;c.setConnectTimeout(2500);c.setReadTimeout(3500);
-        c.setInstanceFollowRedirects(false);c.setRequestProperty("User-Agent","SDRStudioAndroid/0.1");return c;
+        c.setInstanceFollowRedirects(false);c.setRequestProperty("User-Agent","SDRStudioAndroid/0.1");
+        if(!code.isEmpty())c.setRequestProperty("Authorization","Bearer "+code);
+        return c;
     }
     JSONObject get(String path) throws IOException,JSONException{return new JSONObject(new String(bytes(path,512*1024),StandardCharsets.UTF_8));}
     JSONArray array(String path) throws IOException,JSONException{return new JSONArray(new String(bytes(path,512*1024),StandardCharsets.UTF_8));}
@@ -84,11 +95,21 @@ final class DeviceApi {
         }finally{c.disconnect();}
     }
     private static byte[] response(HttpURLConnection c,int limit) throws IOException {
-        int code=c.getResponseCode();boolean success=code>=200&&code<300;InputStream stream=success?c.getInputStream():c.getErrorStream();
+        int code=c.getResponseCode();boolean success=code>=200&&code<300;
+        if(code==401)throw new IOException("安全码错误或未填写，请在“连接设备”中输入屏幕上的安全码");InputStream stream=success?c.getInputStream():c.getErrorStream();
         if(stream==null)throw new IOException("设备返回 HTTP "+code);
         ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] block=new byte[8192];
         try(InputStream in=stream){int n;while((n=in.read(block))!=-1){if(out.size()+n>limit)throw new IOException("设备响应超过上限");out.write(block,0,n);}}
         byte[] data=out.toByteArray();if(!success)throw new IOException("设备拒绝："+new String(data,StandardCharsets.UTF_8));return data;
+    }
+    /** Sends a signed firmware image; the device verifies it and restarts. */
+    void updateFirmware(byte[] image) throws IOException {
+        HttpURLConnection c=open("/api/ota");try {
+            c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type","application/octet-stream");
+            c.setReadTimeout(60000);c.setFixedLengthStreamingMode(image.length);
+            try(OutputStream out=c.getOutputStream()){out.write(image);}
+            response(c,4096);
+        } finally{c.disconnect();}
     }
     long download(String file,OutputStream output,long expected) throws IOException {
         if(!file.matches("IQ[0-9]{6}\\.IQ"))throw new IOException("无效的 SD 文件名");

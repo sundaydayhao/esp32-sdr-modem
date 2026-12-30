@@ -1,6 +1,7 @@
 #include "sdr_serial.h"
 #include "sdr_service.h"
 #include "sdr_presets.h"
+#include "device_auth.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "cJSON.h"
@@ -38,6 +39,7 @@ static void status(const sdr_status_t *s)
     cJSON_AddStringToObject(j,"record_status",s->record_status);
     NUM("enabled", s->config.enabled); NUM("decode", s->config.decode); NUM("streaming", s->streaming);
     NUM("monitor", s->config.monitor); NUM("volume", s->config.volume);
+    NUM("gain_tenths_db", s->config.gain_tenths_db); NUM("ppm", s->config.ppm);
     NUM("usb_bytes", s->usb_bytes); NUM("processed_bytes", s->processed_bytes);
     NUM("iq_blocks", s->iq_blocks); NUM("iq_drops", s->iq_drops);
     NUM("pcm_drops", s->pcm_drops); NUM("audio_drops", s->audio_drops);
@@ -106,7 +108,7 @@ bool sdr_serial_command(const char *command)
     sdr_service_get_status(s);
     sdr_config_t c = s->config;
     uint32_t volume, preset;
-    char error[192] = "SDR STATUS|PRESET <0..4>|FM/NFM/IQ <Hz>|SCAN <Hz> <Hz>|CAPTURE|STOPCAP|IQDUMP|SDREFRESH|FILES|PLAY <index> <mode>|STOPPLAY|ADSB|OFF|ON|VOL <0..100>|AIRCRAFT|USBRESET";
+    char error[256] = "SDR STATUS|PRESET <0..4>|FM/NFM/IQ <Hz>|SCAN <Hz> <Hz>|CAPTURE|STOPCAP|IQDUMP|SDREFRESH|FILES|PLAY <index> <mode>|STOPPLAY|ADSB|OFF|ON|VOL <0..100>|GAIN <0..496, 0=auto>|PPM <-200..200>|AIRCRAFT|USBRESET|PAIR [RESET]";
     bool configure = false;
     if (!*arg || !strcasecmp(arg, "STATUS")) status(s);
     else if (!strcasecmp(arg, "INPUT LINE") || !strcasecmp(arg, "INPUT RTL")) {
@@ -149,6 +151,14 @@ bool sdr_serial_command(const char *command)
     } else if (!strcasecmp(arg, "USBRESET")) {
         if (sdr_service_reconnect(error, sizeof(error))) printf("[sdr-ok] USBRESET queued\n");
         else printf("[sdr-error] %s\n", error);
+    } else if (!strcasecmp(arg, "PAIR")) {
+        /* USB means physical access, the same trust as reading the screen. */
+        device_auth_info_t auth;
+        if (device_auth_get(&auth)) printf("[sdr-pair] ssid=%s password=%s code=%s\n", auth.ssid, auth.password, auth.code);
+        else printf("[sdr-error] Wireless credentials are not ready\n");
+    } else if (!strcasecmp(arg, "PAIR RESET")) {
+        if (device_auth_reset() == ESP_OK) printf("[sdr-ok] New credentials after restart\n");
+        else printf("[sdr-error] No memory\n");
     } else if (!strcasecmp(arg, "AIRCRAFT")) {
         printf("[aircraft] %s\n", s->aircraft_text[0] ? s->aircraft_text : "No real ADS-B aircraft decoded");
         adsb_aircraft_t *rows = calloc(ADSB_MAX_AIRCRAFT, sizeof(*rows));
@@ -176,6 +186,10 @@ bool sdr_serial_command(const char *command)
         c.enabled = !strcasecmp(arg, "ON"); configure = true;
     } else if (!strncasecmp(arg, "VOL ", 4) && number(arg + 4, &volume)) {
         c.volume = volume; configure = true;
+    } else if (!strncasecmp(arg, "GAIN ", 5) && number(arg + 5, &volume) && volume <= SDR_MAX_GAIN_TENTHS_DB) {
+        c.gain_tenths_db = (int)volume; configure = true;
+    } else if (!strncasecmp(arg, "PPM ", 4) && number(arg + (arg[4] == '-' ? 5 : 4), &volume) && volume <= SDR_MAX_PPM) {
+        c.ppm = arg[4] == '-' ? -(int)volume : (int)volume; configure = true;
     }
     else printf("[sdr-error] %s\n", error);
     if (configure) {

@@ -56,7 +56,7 @@ final class WfmAudioPlayer {
                 long hello=0,lastPacket=SystemClock.elapsedRealtime();
                 while(s.alive){
                     long now=SystemClock.elapsedRealtime();
-                    if(now-hello>=900){send(socket,"WFM-LISTEN 1\n");hello=now;}
+                    if(now-hello>=900){send(socket,"WFM-LISTEN 2 "+api.code()+"\n");hello=now;}
                     try{
                         packet.setLength(bytes.length);socket.receive(packet);now=SystemClock.elapsedRealtime();
                         WfmAudioBuffer.Frame frame=WfmAudioBuffer.decode(bytes,packet.getLength(),now);

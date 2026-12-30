@@ -26,6 +26,10 @@ bool sdr_hardware_frequency(const sdr_config_t *c, uint32_t rf, uint32_t *out)
     *out = (uint32_t)hz;
     return true;
 }
+uint32_t sdr_ppm_corrected(uint32_t hz, int ppm)
+{
+    return (uint32_t)((uint64_t)hz * 1000000U / (uint64_t)(1000000 + ppm));
+}
 bool sdr_config_validate(const sdr_config_t *c, char *error, size_t size)
 {
     const char *message = NULL;
@@ -33,6 +37,9 @@ bool sdr_config_validate(const sdr_config_t *c, char *error, size_t size)
     if (!c || (unsigned)c->mode >= SDR_MODE_COUNT || (unsigned)c->frontend >= SDR_FRONTEND_COUNT)
         message = "Invalid receiver mode or RF input";
     else if (c->volume > 100) message = "Volume must be 0..100";
+    else if (c->gain_tenths_db < 0 || c->gain_tenths_db > SDR_MAX_GAIN_TENTHS_DB)
+        message = "Tuner gain must be 0 (auto) or up to 49.6 dB";
+    else if (c->ppm < -SDR_MAX_PPM || c->ppm > SDR_MAX_PPM) message = "PPM correction must be -200..200";
     else if (c->frontend == SDR_UPCONVERTER && (c->converter_hz < 24000000U || c->converter_hz > 250000000U))
         message = "Converter LO must be 24..250 MHz";
     else if (!sdr_hardware_frequency(c, c->frequency_hz, &hz))

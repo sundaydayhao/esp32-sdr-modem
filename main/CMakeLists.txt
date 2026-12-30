@@ -19,6 +19,8 @@ idf_component_register(
         "transport.c"
         "rx_history.c"
         "rx_web.c"
+        "device_auth.c"
+        "ota_update.c"
         "ui.c"
         "modem_image.c"
         "voice_protocol.c"
@@ -42,5 +44,5 @@ idf_component_register(
         "sdr_web.c"
         "sdr_serial.c"
     INCLUDE_DIRS "."
-    REQUIRES codec2 esp_timer esp_driver_gpio esp_driver_i2s esp_driver_usb_serial_jtag esp32_p4_function_ev_board esp_codec_dev lvgl psk_rtty ft8lib esp_wifi esp_netif esp_event esp_http_server nvs_flash json usb fatfs esp_driver_sdmmc sdmmc
+    REQUIRES codec2 espressif__esp-dsp esp_timer esp_driver_gpio esp_driver_i2s esp_driver_usb_serial_jtag esp32_p4_function_ev_board esp_codec_dev lvgl psk_rtty ft8lib esp_wifi esp_netif esp_event esp_http_server nvs_flash app_update esp_app_format bootloader_support json usb fatfs esp_driver_sdmmc sdmmc
 )

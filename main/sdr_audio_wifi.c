@@ -1,5 +1,6 @@
 #include "sdr_audio_wifi.h"
 #include "sdr_service.h"
+#include "device_auth.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -29,7 +30,9 @@ static void audio_task(void *arg)
         int n=recvfrom(fd,request,sizeof(request),0,(struct sockaddr *)&from,&len);
         int64_t now=esp_timer_get_time()/1000;
         bool same=peer.sin_addr.s_addr==from.sin_addr.s_addr&&peer.sin_port==from.sin_port;
-        if(n==13&&!memcmp(request,"WFM-LISTEN 1\n",13)){
+        /* "WFM-LISTEN 2 <access code>\n" */
+        if(n==13+DEVICE_AUTH_CODE_LEN+1&&!memcmp(request,"WFM-LISTEN 2 ",13)&&request[n-1]=='\n'&&
+           device_auth_code_ok(request+13,DEVICE_AUTH_CODE_LEN)){
             if(!lease||now>=lease||same){
                 if(!lease||now>=lease){sdr_service_phone_audio_subscribe(true);last_heartbeat=0;}
                 peer=from;lease=now+3000;

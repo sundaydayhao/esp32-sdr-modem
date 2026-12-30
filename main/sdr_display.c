@@ -1,4 +1,5 @@
 #include "sdr_display.h"
+#include "device_auth.h"
 #include "esp_heap_caps.h"
 #include "sdr_map.h"
 #include "sdr_presets.h"
@@ -24,6 +25,21 @@ static lv_obj_t *axis_values[3], *axis_ticks[3];
 static lv_obj_t *freq_box, *scan_controls, *apply_button, *settings_button;
 static lv_obj_t *work_progress, *scan_peak_button;
 static lv_obj_t *sub_band_info;
+static lv_obj_t *pairing;
+/* Hidden until tapped, so the credentials are not on show all the time. */
+static void toggle_pairing(lv_event_t *e)
+{
+    static bool shown;
+    device_auth_info_t auth;
+    (void)e;
+    shown = !shown;
+    if (!shown)
+        ui_label_set_text(pairing, ui_tr("Tap to view phone connection settings"));
+    else if (device_auth_get(&auth))
+        ui_label_set_text_fmt(pairing, ui_tr("Wi-Fi %s    WPA2 %s    Access code %s"), auth.ssid, auth.password, auth.code);
+    else
+        ui_label_set_text(pairing, ui_tr("Wi-Fi is not ready"));
+}
 static lv_obj_t *replay_controls,*sd_files,*sd_mode,*sd_hint;
 static bool replay_page;
 static uint32_t sd_catalog=UINT32_MAX;
@@ -784,6 +800,10 @@ void sdr_display_init(lv_display_t *display)
                             .scan_stop_hz = 108000000,
                             .volume = 35};
     fill(&initial);
+    pairing = small(screen, ui_tr("Tap to view phone connection settings"), 36, 564, 950);
+    lv_obj_add_flag(pairing, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(pairing, 14);
+    lv_obj_add_event_cb(pairing, toggle_pairing, LV_EVENT_CLICKED, NULL);
     sdr_display_open();
 }
 const char *sdr_display_modem_hint(void)
