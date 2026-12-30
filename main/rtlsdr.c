@@ -1241,12 +1241,8 @@ static esp_err_t rtlsdr_probe_tuner(rtlsdr_t *dev)
         if (ret == ESP_OK) {
             return ESP_OK;
         }
-        last_ret = ret;
-        if (ret != ESP_ERR_NOT_FOUND) {
-            vTaskDelay(pdMS_TO_TICKS(TUNER_PROBE_RETRY_MS));
-            continue;
-        }
-
+        /* Try the other family whatever the R82xx probe returned: an absent
+         * address shows up as a stalled transfer, not as a clean "not found". */
         ret = fitipower_probe_tuner(dev);
         if (ret == ESP_OK) {
             return ESP_OK;
