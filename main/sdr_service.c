@@ -1,5 +1,6 @@
 #include "sdr_service.h"
 #include "sdr_demod.h"
+#include "sdr_ook.h"
 #include "sdr_record.h"
 #include "sdr_scan.h"
 #include "rtlsdr.h"
@@ -44,10 +45,8 @@ static int64_t s_settle_until, s_last_samples;
 static uint32_t s_scan_hz, s_scan_index, s_scan_frames;
 static uint8_t *s_scan_seen;
 static bool s_have_sequence, s_tune_pending;
-static uint32_t s_ook_length, s_ook_count, s_ook_frame_count;
-static bool s_ook_high;
-static float s_ook_floor = 0.01f, s_ook_peak = 0.05f;
-static uint32_t s_ook_widths[64];
+static sdr_ook_t s_ook;
+static uint32_t s_ook_frame_count;
 static int64_t s_ook_last_frame;
 
 static void lock(void) { xSemaphoreTake(s_lock, portMAX_DELAY); }
@@ -220,33 +219,18 @@ static void publish_aircraft(void)
     lock(); s_status.adsb_messages = status.valid_messages; s_status.aircraft_count = count;
     memcpy(s_status.aircraft_text, text, sizeof(text)); unlock();
 }
-static void ook_push(const uint8_t *iq, size_t bytes)
+static void ook_frame(const uint32_t *widths, uint32_t count, void *ctx)
 {
-    for (size_t n = 0; n + 1 < bytes; n += 2) {
-        float i = ((float)iq[n] - 127.5f) / 128, q = ((float)iq[n + 1] - 127.5f) / 128;
-        float p = i * i + q * q;
-        s_ook_floor += (p - s_ook_floor) * (p < s_ook_floor ? 0.02f : 0.00005f);
-        s_ook_peak = fmaxf(p, s_ook_peak * 0.99995f);
-        float margin = fmaxf(0.015f, (s_ook_peak - s_ook_floor) * (s_ook_high ? 0.25f : 0.45f));
-        bool high = p > s_ook_floor + margin;
-        if (high != s_ook_high) {
-            if (s_ook_count < 64 && s_ook_length >= 12) s_ook_widths[s_ook_count++] = (uint32_t)((uint64_t)s_ook_length * 1000000 / SDR_IQ_RATE);
-            s_ook_length = 0; s_ook_high = high;
-        }
-        if (s_ook_length < SDR_IQ_RATE) ++s_ook_length;
-        if (!high && s_ook_length >= SDR_IQ_RATE / 100 && s_ook_count) {
-            char text[512] = "Raw OOK pulse widths (us):\n"; size_t used = strlen(text);
-            for (unsigned k = 0; k < s_ook_count && used < sizeof(text) - 16; ++k)
-                used += snprintf(text + used, sizeof(text) - used, "%lu ", (unsigned long)s_ook_widths[k]);
-            lock();
-            if(s_generation==s_active_generation && s_status.config.mode==SDR_OOK){
-                s_status.ook_pulses = s_ook_count; s_status.ook_frames = ++s_ook_frame_count;
-                s_ook_last_frame=esp_timer_get_time();
-                memcpy(s_status.pulses_text, text, sizeof(text));
-            }
-            unlock(); s_ook_count = 0;
-        }
+    (void)ctx;
+    char text[sizeof(s_status.pulses_text)] = {0};
+    sdr_ook_format(widths, count, text, sizeof(text));
+    lock();
+    if(s_generation==s_active_generation && s_status.config.mode==SDR_OOK){
+        s_status.ook_pulses = count; s_status.ook_frames = ++s_ook_frame_count;
+        s_ook_last_frame=esp_timer_get_time();
+        memcpy(s_status.pulses_text, text, sizeof(text));
     }
+    unlock();
 }
 static void request_tune(uint32_t rf)
 {
@@ -274,8 +258,7 @@ static void worker(void *arg)
             bool keep_scan=sdr_scan_same_range(&s_active,&requested);
             s_active = requested; s_active_generation = generation;
             xQueueReset(s_decode); xQueueReset(s_monitor);
-            s_ook_count = s_ook_length = 0; s_ook_high = false;
-            s_ook_floor=0.01f;s_ook_peak=0.05f;s_ook_frame_count=0;
+            sdr_ook_reset(&s_ook);s_ook_frame_count=0;
             sdr_demod_init(s_demod, s_active.mode, pcm_received, NULL);
             adsb_receiver_reset(s_adsb);
             /* The scanner waits for several lines per hop; emit them faster there. */
@@ -314,15 +297,14 @@ static void worker(void *arg)
                 if (gap) {
                     lock();if(s_phone)sdr_audio_gap(s_phone);unlock();
                     sdr_demod_init(s_demod, s_active.mode, pcm_received, NULL);
-                    adsb_receiver_discontinuity(s_adsb); s_ook_count = s_ook_length = 0;
-                    s_ook_high=false;s_ook_floor=0.01f;s_ook_peak=0.05f;
+                    adsb_receiver_discontinuity(s_adsb); sdr_ook_reset(&s_ook);
                 }
                 int64_t started = now;
                 if (s_active.mode == SDR_ADSB) adsb_receiver_push_iq(s_adsb, block->iq, block->bytes);
                 else {
                     dsp_waterfall_push_iq(s_fft, block->iq, block->bytes);
                     if (sdr_mode_has_audio(s_active.mode)) sdr_demod_push(s_demod, block->iq, block->bytes);
-                    if (s_active.mode == SDR_OOK) ook_push(block->iq, block->bytes);
+                    if (s_active.mode == SDR_OOK) sdr_ook_push(&s_ook, block->iq, block->bytes, SDR_IQ_RATE, ook_frame, NULL);
                 }
                 lock();
                 if(s_generation==s_active_generation && !block->replay && s_active.mode==SDR_RECORD)

@@ -1,7 +1,9 @@
 #include "sdr_web.h"
 #include "sdr_service.h"
-#include "rx_web.h"
-#include "device_auth.h"
+#include "api_auth.h"
+#include "http_util.h"
+#include "modem_status.h"
+#include "sdr_audio_stream.h"
 #include "esp_app_desc.h"
 #include "content_service.h"
 #include "sdr_presets.h"
@@ -14,33 +16,26 @@
 #include <math.h>
 #include <stdio.h>
 
-static esp_err_t json_reply(httpd_req_t *req, cJSON *json)
-{
-    char *text = json ? cJSON_PrintUnformatted(json) : NULL; cJSON_Delete(json);
-    if (!text) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
-    httpd_resp_set_type(req, "application/json"); httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    esp_err_t ret = httpd_resp_sendstr(req, text); free(text); return ret;
-}
 static esp_err_t device_info(httpd_req_t *req)
 {
-    cJSON *j=cJSON_CreateObject();if(!j)return json_reply(req,NULL);
+    cJSON *j=cJSON_CreateObject();if(!j)return http_send_json(req,NULL);
     cJSON_AddStringToObject(j,"product","sdr-studio");
     cJSON_AddNumberToObject(j,"api_version",2);
     cJSON_AddStringToObject(j,"firmware_version",esp_app_get_description()->version);
-    cJSON_AddStringToObject(j,"boot_id",rx_web_boot_id());
+    cJSON_AddStringToObject(j,"boot_id",http_boot_id());
     cJSON_AddStringToObject(j,"interface","native-app");
     cJSON_AddStringToObject(j,"locale","zh-CN");
     cJSON_AddBoolToObject(j,"rtl_receive_only",true);
     cJSON_AddNumberToObject(j,"wfm_audio_udp_port",SDR_AUDIO_PORT);
     cJSON_AddStringToObject(j,"wfm_audio_format","WFM1/48000/mono/S16LE");
-    return json_reply(req,j);
+    return http_send_json(req,j);
 }
 static esp_err_t aircraft(httpd_req_t *req)
 {
-    adsb_aircraft_t *a=calloc(ADSB_MAX_AIRCRAFT,sizeof(*a));if(!a)return json_reply(req,NULL);
+    adsb_aircraft_t *a=calloc(ADSB_MAX_AIRCRAFT,sizeof(*a));if(!a)return http_send_json(req,NULL);
     size_t count=sdr_service_get_aircraft(a,ADSB_MAX_AIRCRAFT);int64_t now=esp_timer_get_time()/1000;
-    cJSON *j=cJSON_CreateObject();if(!j){free(a);return json_reply(req,NULL);}
-    cJSON_AddStringToObject(j,"boot_id",rx_web_boot_id());cJSON *rows=cJSON_AddArrayToObject(j,"aircraft");
+    cJSON *j=cJSON_CreateObject();if(!j){free(a);return http_send_json(req,NULL);}
+    cJSON_AddStringToObject(j,"boot_id",http_boot_id());cJSON *rows=cJSON_AddArrayToObject(j,"aircraft");
     for(size_t n=0;n<count;n++){
         cJSON *v=cJSON_CreateObject();cJSON_AddItemToArray(rows,v);
         cJSON_AddStringToObject(v,"icao",a[n].icao);cJSON_AddStringToObject(v,"callsign",a[n].callsign);
@@ -51,11 +46,11 @@ static esp_err_t aircraft(httpd_req_t *req)
         if(a[n].has_speed)cJSON_AddNumberToObject(v,"speed_knots",a[n].speed_knots);
         if(a[n].has_heading)cJSON_AddNumberToObject(v,"heading_degrees",a[n].heading_degrees);
     }
-    free(a);return json_reply(req,j);
+    free(a);return http_send_json(req,j);
 }
 static esp_err_t presets(httpd_req_t *req)
 {
-    cJSON *j=cJSON_CreateObject();if(!j)return json_reply(req,NULL);
+    cJSON *j=cJSON_CreateObject();if(!j)return http_send_json(req,NULL);
     cJSON_AddStringToObject(j,"region","CN");cJSON_AddStringToObject(j,"reference","MIIT 2019 No.52");
     cJSON *rows=cJSON_AddArrayToObject(j,"presets");
     for(unsigned n=0;n<sdr_cn_preset_count;n++){
@@ -63,7 +58,7 @@ static esp_err_t presets(httpd_req_t *req)
         cJSON_AddStringToObject(v,"name",p->name);cJSON_AddStringToObject(v,"usage",p->usage);cJSON_AddStringToObject(v,"analysis",p->analysis);
         cJSON_AddNumberToObject(v,"center_hz",p->center_hz);cJSON_AddNumberToObject(v,"start_hz",p->start_hz);cJSON_AddNumberToObject(v,"stop_hz",p->stop_hz);cJSON_AddNumberToObject(v,"mode",p->mode);
     }
-    return json_reply(req,j);
+    return http_send_json(req,j);
 }
 static cJSON *config_json(const sdr_config_t *c)
 {
@@ -82,12 +77,12 @@ static esp_err_t status(httpd_req_t *req)
     char query[32], value[4];
     bool full = !(httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
                   httpd_query_key_value(query, "lite", value, sizeof(value)) == ESP_OK && !strcmp(value, "1"));
-    sdr_status_t *s = malloc(sizeof(*s)); if (!s) return json_reply(req, NULL);
+    sdr_status_t *s = malloc(sizeof(*s)); if (!s) return http_send_json(req, NULL);
     sdr_service_get_status(s); cJSON *j = cJSON_CreateObject();
-    if (!j) { free(s); return json_reply(req, NULL); }
+    if (!j) { free(s); return http_send_json(req, NULL); }
     cJSON_AddItemToObject(j, "config", config_json(&s->config));
-    cJSON_AddStringToObject(j,"boot_id",rx_web_boot_id());
-    rx_web_status_t modem;rx_web_get_status(&modem);content_status_t content;content_get_status(&content);
+    cJSON_AddStringToObject(j,"boot_id",http_boot_id());
+    modem_status_t modem;modem_status_get(&modem);content_status_t content;content_get_status(&content);
     cJSON_AddNumberToObject(j,"modem_content",modem.content_type);
     cJSON_AddStringToObject(j,"modem_mode",psk_mode_name(modem.mode));
     cJSON_AddNumberToObject(j,"voice_decoded",content.decoded_frames);cJSON_AddNumberToObject(j,"voice_crc_errors",content.voice_crc_errors);
@@ -138,7 +133,7 @@ static esp_err_t status(httpd_req_t *req)
         cJSON *fft = cJSON_AddArrayToObject(j, "fft"); cJSON *scan = cJSON_AddArrayToObject(j, "scan");
         for (unsigned n = 0; n < SDR_FFT_BINS; ++n) { cJSON_AddItemToArray(fft, cJSON_CreateNumber(s->fft[n])); cJSON_AddItemToArray(scan, cJSON_CreateNumber(s->scan[n])); }
     }
-    free(s); return json_reply(req, j);
+    free(s); return http_send_json(req, j);
 }
 static cJSON *body(httpd_req_t *req)
 {
@@ -233,7 +228,7 @@ static esp_err_t record_download(httpd_req_t *req)
         cJSON *captures = cJSON_AddArrayToObject(j, "captures"), *capture = cJSON_CreateObject();
         cJSON_AddNumberToObject(capture, "core:sample_start", 0); cJSON_AddNumberToObject(capture, "core:frequency", c.frequency_hz);
         cJSON_AddItemToArray(captures, capture); cJSON_AddArrayToObject(j, "annotations");
-        httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=rtl-iq.sigmf-meta"); return json_reply(req, j);
+        httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=rtl-iq.sigmf-meta"); return http_send_json(req, j);
     }
     download_t *d=malloc(sizeof(*d));
     if(d&&httpd_req_async_handler_begin(req,&d->req)==ESP_OK){
@@ -273,7 +268,7 @@ esp_err_t sdr_web_register(httpd_handle_t server)
     for (unsigned n=0;n<sizeof(routes)/sizeof(routes[0]);++n) {
         /* Only discovery is open; everything else needs the access code. */
         esp_err_t err=routes[n].handler==device_info?httpd_register_uri_handler(server,&routes[n]):
-            device_auth_register(server,&routes[n]);
+            api_auth_register(server,&routes[n]);
         if(err!=ESP_OK)return err;
     }
     return ESP_OK;

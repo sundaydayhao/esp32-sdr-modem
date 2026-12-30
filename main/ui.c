@@ -208,7 +208,7 @@ static void finish_pending_capture_dump(void)
     }
 }
 
-static int parse_serial_mode_command(const char *cmd, ui_event_t *event)
+static int parse_serial_mode_command(const char *cmd, control_cmd_t *event)
 {
     while (*cmd == ' ' || *cmd == '\t') {
         cmd++;
@@ -227,7 +227,7 @@ static int parse_serial_mode_command(const char *cmd, ui_event_t *event)
 
     psk_mode_t psk_mode;
     if (parse_psk_mode_name(cmd, &psk_mode)) {
-        event->type = UI_EVENT_PSK_MODE_CHANGED;
+        event->type = CONTROL_PSK_MODE_CHANGED;
         event->psk_mode = psk_mode;
         return 1;
     }
@@ -236,7 +236,7 @@ static int parse_serial_mode_command(const char *cmd, ui_event_t *event)
 }
 
 static int parse_serial_control_command(const char *cmd, const display_state_t *display_state,
-                                        ui_event_t *event)
+                                        control_cmd_t *event)
 {
     while (*cmd == ' ' || *cmd == '\t') {
         cmd++;
@@ -249,12 +249,12 @@ static int parse_serial_control_command(const char *cmd, const display_state_t *
     if (cmd_starts(cmd, "ROLE")) {
         const char *arg = skip_command_arg(cmd, "ROLE");
         if (cmd_equals(arg, "TX")) {
-            event->type = UI_EVENT_DISPLAY_ROLE_CHANGED;
+            event->type = CONTROL_DISPLAY_ROLE_CHANGED;
             event->display_role = 1;
             return 1;
         }
         if (cmd_equals(arg, "RX")) {
-            event->type = UI_EVENT_DISPLAY_ROLE_CHANGED;
+            event->type = CONTROL_DISPLAY_ROLE_CHANGED;
             event->display_role = 0;
             return 1;
         }
@@ -266,7 +266,7 @@ static int parse_serial_control_command(const char *cmd, const display_state_t *
         const char *arg = skip_command_arg(cmd, "TXMODE");
         psk_mode_t mode;
         if (parse_psk_mode_name(arg, &mode)) {
-            event->type = UI_EVENT_TX_MODE_CHANGED;
+            event->type = CONTROL_TX_MODE_CHANGED;
             event->tx_psk_mode = mode;
             return 1;
         }
@@ -288,14 +288,14 @@ static int parse_serial_control_command(const char *cmd, const display_state_t *
         } else if (tone_hz > 3500) {
             tone_hz = 3500;
         }
-        event->type = tx_tone ? UI_EVENT_TX_TONE : UI_EVENT_TONE_CHANGED;
+        event->type = tx_tone ? CONTROL_TX_TONE : CONTROL_TONE_CHANGED;
         event->tone_hz = (int)tone_hz;
         printf("[tone] selected %dHz\r\n", event->tone_hz);
         return 1;
     }
 
     if (cmd_starts(cmd, "TXSTOP") || cmd_equals(cmd, "STOP")) {
-        event->type = UI_EVENT_TX_STOP;
+        event->type = CONTROL_TX_STOP;
         return 1;
     }
 
@@ -306,7 +306,7 @@ static int parse_serial_control_command(const char *cmd, const display_state_t *
         for (size_t i = 0; i < sizeof(s_tx_text_presets) / sizeof(s_tx_text_presets[0]); ++i) {
             if (cmd_equals(arg, s_tx_text_presets[i].label) ||
                 (has_numeric_index && preset_index == i)) {
-                event->type = UI_EVENT_TX_TEXT;
+                event->type = CONTROL_TX_TEXT;
                 event->tx_psk_mode = display_state->selected_tx_psk_mode;
                 event->tx_tone_hz = display_state->tx_tone_hz > 0 ? display_state->tx_tone_hz : 2000;
                 strncpy(event->tx_text, s_tx_text_presets[i].text, sizeof(event->tx_text) - 1);
@@ -322,7 +322,7 @@ static int parse_serial_control_command(const char *cmd, const display_state_t *
     if (cmd_starts(cmd, "TX")) {
         const char *arg = skip_command_arg(cmd, "TX");
         const char *text = *arg ? arg : UI_TX_TEXT_DEFAULT;
-        event->type = UI_EVENT_TX_TEXT;
+        event->type = CONTROL_TX_TEXT;
         event->tx_psk_mode = display_state->selected_tx_psk_mode;
         event->tx_tone_hz = display_state->tx_tone_hz > 0 ? display_state->tx_tone_hz : 2000;
         strncpy(event->tx_text, text, sizeof(event->tx_text) - 1);
@@ -339,7 +339,7 @@ static int parse_serial_control_command(const char *cmd, const display_state_t *
             printf("[cmd] error output volume must be: OUTVOL <dac 0..255> <hp 0..127>\r\n");
             return 1;
         }
-        event->type = UI_EVENT_OUTPUT_GAIN;
+        event->type = CONTROL_OUTPUT_GAIN;
         event->output_dac_volume = (int)dac;
         event->output_hp_volume = (int)hp;
         return 1;
@@ -353,21 +353,21 @@ static int parse_serial_control_command(const char *cmd, const display_state_t *
             printf("[cmd] error input gain must be: INGAIN <0..42 dB>\r\n");
             return 1;
         }
-        event->type = UI_EVENT_INPUT_GAIN;
+        event->type = CONTROL_INPUT_GAIN;
         event->input_gain_db = gain_db;
         printf("[gain] input %.1fdB\r\n", (double)gain_db);
         return 1;
     }
 
     if (cmd_starts(cmd, "RXDIAG") || cmd_starts(cmd, "DIAG")) {
-        event->type = UI_EVENT_RX_DIAG;
+        event->type = CONTROL_RX_DIAG;
         return 1;
     }
 
     if (cmd_starts(cmd, "FECBRANCH")) {
         const char *arg = skip_spaces(skip_command_arg(cmd, "FECBRANCH"));
         if (cmd_equals(arg, "AUTO")) {
-            event->type = UI_EVENT_RX_FEC_BRANCH;
+            event->type = CONTROL_RX_FEC_BRANCH;
             event->fec_branch_override = -1;
             printf("[fecbranch] auto\r\n");
             return 1;
@@ -378,7 +378,7 @@ static int parse_serial_control_command(const char *cmd, const display_state_t *
             printf("[cmd] error FECBRANCH must be AUTO, 0, or 1\r\n");
             return 1;
         }
-        event->type = UI_EVENT_RX_FEC_BRANCH;
+        event->type = CONTROL_RX_FEC_BRANCH;
         event->fec_branch_override = (int)branch;
         printf("[fecbranch] %d\r\n", event->fec_branch_override);
         return 1;
@@ -389,7 +389,7 @@ static int parse_serial_control_command(const char *cmd, const display_state_t *
         const char *names[] = {"TEXT", "IMAGE", "AUDIO"};
         for (int i = 0; i < CONTENT_COUNT; ++i) {
             if (cmd_equals(arg, names[i])) {
-                event->type = UI_EVENT_CONTENT_CHANGED; event->content_type = i; return 1;
+                event->type = CONTROL_CONTENT_CHANGED; event->content_type = i; return 1;
             }
         }
         printf("[cmd] CONTENT TEXT|IMAGE|AUDIO\r\n"); return 1;
@@ -401,7 +401,7 @@ static int parse_serial_control_command(const char *cmd, const display_state_t *
     if (cmd_starts(cmd, "RSID")) {
         const char *arg = skip_command_arg(cmd, "RSID");
         if (cmd_equals(arg, "ON") || cmd_equals(arg, "OFF")) {
-            event->type = UI_EVENT_RSID; event->display_role = cmd_equals(arg, "ON"); return 1;
+            event->type = CONTROL_RSID; event->display_role = cmd_equals(arg, "ON"); return 1;
         }
         printf("[cmd] RSID ON|OFF (text only, RX search +/-32 Hz)\r\n"); return 1;
     }
@@ -423,9 +423,9 @@ static int parse_serial_control_command(const char *cmd, const display_state_t *
     return 0;
 }
 
-static ui_event_t poll_serial_command(const display_state_t *display_state)
+static control_cmd_t poll_serial_command(const display_state_t *display_state)
 {
-    ui_event_t event = { .type = UI_EVENT_NONE };
+    control_cmd_t event = { .type = CONTROL_NONE };
     uint8_t data[32];
     int len;
 
@@ -452,7 +452,7 @@ static ui_event_t poll_serial_command(const display_state_t *display_state)
                         ESP_LOGW(TAG, "unknown serial command: %s", s_serial_cmd);
                     }
                     s_serial_cmd_len = 0;
-                    if (event.type != UI_EVENT_NONE) {
+                    if (event.type != CONTROL_NONE) {
                         return event;
                     }
                 }
@@ -479,35 +479,35 @@ esp_err_t ui_init(void)
     return ESP_OK;
 }
 
-ui_event_t ui_poll(const display_state_t *display_state)
+control_cmd_t ui_poll(const display_state_t *display_state)
 {
-    ui_event_t event = { .type = UI_EVENT_NONE };
+    control_cmd_t event = { .type = CONTROL_NONE };
     finish_pending_capture_dump();
 
     event = poll_serial_command(display_state);
-    if (event.type != UI_EVENT_NONE) {
+    if (event.type != CONTROL_NONE) {
         return event;
     }
 
     int display_role;
     if (display_take_role_selection(&display_role)) {
-        event.type = UI_EVENT_DISPLAY_ROLE_CHANGED;
+        event.type = CONTROL_DISPLAY_ROLE_CHANGED;
         event.display_role = display_role != 0;
         return event;
     }
 
     content_type_t content;
     if (display_take_content_selection(&content)) {
-        event.type = UI_EVENT_CONTENT_CHANGED; event.content_type = content; return event;
+        event.type = CONTROL_CONTENT_CHANGED; event.content_type = content; return event;
     }
 
     psk_mode_t display_psk_mode;
     if (display_take_mode_selection(&display_psk_mode)) {
         if (display_state->display_role) {
-            event.type = UI_EVENT_TX_MODE_CHANGED;
+            event.type = CONTROL_TX_MODE_CHANGED;
             event.tx_psk_mode = display_psk_mode;
         } else {
-            event.type = UI_EVENT_PSK_MODE_CHANGED;
+            event.type = CONTROL_PSK_MODE_CHANGED;
             event.psk_mode = display_psk_mode;
         }
         return event;
@@ -515,7 +515,7 @@ ui_event_t ui_poll(const display_state_t *display_state)
 
     int tone_hz;
     if (display_take_tone_selection(&tone_hz)) {
-        event.type = display_state->display_role ? UI_EVENT_TX_TONE : UI_EVENT_TONE_CHANGED;
+        event.type = display_state->display_role ? CONTROL_TX_TONE : CONTROL_TONE_CHANGED;
         event.tone_hz = tone_hz;
         return event;
     }

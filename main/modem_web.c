@@ -1,53 +1,18 @@
-#include "rx_web.h"
-#include "sdr_web.h"
-#include "sdr_audio_wifi.h"
-#include "device_auth.h"
-#include "ota_update.h"
-#include "transport.h"
+#include "modem_web.h"
 #include <errno.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include "cJSON.h"
-#include "esp_event.h"
+#include "api_auth.h"
+#include "content_service.h"
 #include "esp_heap_caps.h"
-#include "esp_http_server.h"
-#include "esp_log.h"
-#include "esp_netif.h"
-#include "esp_random.h"
 #include "esp_timer.h"
-#include "esp_wifi.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "nvs_flash.h"
-
-static const char *TAG = "device-api";
-static portMUX_TYPE s_status_lock = portMUX_INITIALIZER_UNLOCKED;
-static rx_web_status_t s_status = {.mode = PSK_MODE_BPSK31, .tone_hz = PSK_DEFAULT_TONE_HZ};
-static rx_web_config_cb_t s_config_cb;
-static char s_boot_id[17];
-
-void rx_web_set_status(const rx_web_status_t *status)
-{
-    portENTER_CRITICAL(&s_status_lock);
-    s_status = *status;
-    portEXIT_CRITICAL(&s_status_lock);
-}
-
-void rx_web_get_status(rx_web_status_t *status)
-{
-    portENTER_CRITICAL(&s_status_lock);
-    *status = s_status;
-    portEXIT_CRITICAL(&s_status_lock);
-}
-
-static void no_cache(httpd_req_t *req)
-{
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
-    httpd_resp_set_hdr(req, "X-Boot-Id", s_boot_id);
-}
+#include "http_util.h"
+#include "modem_image.h"
+#include "modem_session.h"
+#include "modem_status.h"
+#include "transport.h"
 
 static esp_err_t receive_handler(httpd_req_t *req)
 {
@@ -70,7 +35,7 @@ static esp_err_t receive_handler(httpd_req_t *req)
     snprintf(next, sizeof(next), "%" PRIu64, cursor);
     snprintf(skipped, sizeof(skipped), "%" PRIu64, lost);
     snprintf(generation, sizeof(generation), "%" PRIu32, epoch);
-    no_cache(req);
+    http_no_cache(req);
     httpd_resp_set_type(req, "application/octet-stream");
     httpd_resp_set_hdr(req, "X-Next-Cursor", next);
     httpd_resp_set_hdr(req, "X-Lost-Bytes", skipped);
@@ -78,23 +43,10 @@ static esp_err_t receive_handler(httpd_req_t *req)
     return httpd_resp_send(req, (const char *)bytes, n);
 }
 
-static esp_err_t send_json(httpd_req_t *req, cJSON *json)
-{
-    if (!json) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No memory");
-    char *body = cJSON_PrintUnformatted(json);
-    cJSON_Delete(json);
-    if (!body) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No memory");
-    no_cache(req);
-    httpd_resp_set_type(req, "application/json");
-    const esp_err_t err = httpd_resp_sendstr(req, body);
-    free(body);
-    return err;
-}
-
 static esp_err_t status_handler(httpd_req_t *req)
 {
-    rx_web_status_t s;
-    rx_web_get_status(&s);
+    modem_status_t s;
+    modem_status_get(&s);
     content_status_t cs;
     content_get_status(&cs);
     if (cs.epoch != s.content_epoch) {
@@ -103,8 +55,8 @@ static esp_err_t status_handler(httpd_req_t *req)
     }
     const psk_mode_info_t *mode = psk_mode_info(s.mode);
     cJSON *json = cJSON_CreateObject();
-    if (!json) return send_json(req, NULL);
-    cJSON_AddStringToObject(json, "boot_id", s_boot_id);
+    if (!json) return http_send_json(req, NULL);
+    cJSON_AddStringToObject(json, "boot_id", http_boot_id());
     cJSON_AddNumberToObject(json, "content_type", s.content_type);
     cJSON_AddNumberToObject(json, "content_epoch", s.content_epoch);
     cJSON_AddStringToObject(json, "role", s.display_role ? "TX" : "RX");
@@ -155,22 +107,22 @@ static esp_err_t status_handler(httpd_req_t *req)
     cJSON_AddNumberToObject(json, "usb_dropped_bytes", (double)transport_usb_dropped_bytes());
     cJSON_AddNumberToObject(json, "internal_heap_min", heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
     cJSON_AddNumberToObject(json, "uptime_ms", (double)(esp_timer_get_time() / 1000));
-    return send_json(req, json);
+    return http_send_json(req, json);
 }
 
 static esp_err_t modes_handler(httpd_req_t *req)
 {
     cJSON *json = cJSON_CreateArray();
-    if (!json) return send_json(req, NULL);
+    if (!json) return http_send_json(req, NULL);
     for (size_t i = 0; i < psk_mode_count(); ++i) {
         cJSON *item = cJSON_CreateObject();
-        if (!item) { cJSON_Delete(json); return send_json(req, NULL); }
+        if (!item) { cJSON_Delete(json); return http_send_json(req, NULL); }
         cJSON_AddNumberToObject(item, "id", i);
         cJSON_AddStringToObject(item, "name", psk_mode_info_at(i)->name);
         cJSON_AddBoolToObject(item, "image_allowed", modem_image_mode_allowed((psk_mode_t)i));
         cJSON_AddItemToArray(json, item);
     }
-    return send_json(req, json);
+    return http_send_json(req, json);
 }
 
 static esp_err_t config_handler(httpd_req_t *req)
@@ -191,8 +143,8 @@ static esp_err_t config_handler(httpd_req_t *req)
     const cJSON *mode = cJSON_GetObjectItemCaseSensitive(json, "mode");
     const cJSON *tone = cJSON_GetObjectItemCaseSensitive(json, "tone_hz");
     const cJSON *content = cJSON_GetObjectItemCaseSensitive(json, "content_type");
-    rx_web_status_t current;
-    rx_web_get_status(&current);
+    modem_status_t current;
+    modem_status_get(&current);
     const int selected = content && cJSON_IsNumber(content) ? content->valueint : current.content_type;
     const bool valid = (!content || (cJSON_IsNumber(content) && content->valuedouble == selected)) &&
         selected >= 0 && selected < CONTENT_COUNT && cJSON_IsNumber(mode) && cJSON_IsNumber(tone) &&
@@ -206,14 +158,16 @@ static esp_err_t config_handler(httpd_req_t *req)
         cJSON_Delete(json);
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid mode or tone (100-3500 Hz)");
     }
-    const bool queued = s_config_cb && s_config_cb((psk_mode_t)mode->valueint, tone->valueint, selected);
+    const control_cmd_t cmd = {.type = CONTROL_RX_CONFIG, .psk_mode = (psk_mode_t)mode->valueint,
+                               .tone_hz = tone->valueint, .content_type = selected};
+    const bool queued = modem_session_post(&cmd);
     cJSON_Delete(json);
     if (!queued) {
         httpd_resp_set_status(req, "503 Service Unavailable");
         return httpd_resp_sendstr(req, "Receiver busy; retry");
     }
     httpd_resp_set_status(req, "202 Accepted");
-    no_cache(req);
+    http_no_cache(req);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, "{\"queued\":true}");
 }
@@ -244,7 +198,7 @@ static esp_err_t image_handler(httpd_req_t *req)
     char epoch[16], version[16];
     snprintf(epoch, sizeof(epoch), "%" PRIu32, cs.epoch);
     snprintf(version, sizeof(version), "%" PRIu32, cs.image_version);
-    no_cache(req);
+    http_no_cache(req);
     httpd_resp_set_hdr(req, "X-Content-Epoch", epoch);
     httpd_resp_set_hdr(req, "X-Image-Version", version);
     httpd_resp_set_type(req, "image/bmp");
@@ -253,57 +207,8 @@ static esp_err_t image_handler(httpd_req_t *req)
     return result;
 }
 
-static esp_err_t start_ap(void)
+esp_err_t modem_web_register(httpd_handle_t server)
 {
-    esp_err_t err = nvs_flash_init();
-    if (err != ESP_OK) return err; /* Preserve NVS on version/space errors. */
-    device_auth_info_t auth;
-    /* Without per-device credentials there is no access point at all. */
-    if ((err = device_auth_init(CONFIG_PSK_AP_SSID)) != ESP_OK || !device_auth_get(&auth))
-        return err != ESP_OK ? err : ESP_FAIL;
-    const size_t ssid_len = strlen(auth.ssid), pass_len = strlen(auth.password);
-    if ((err = esp_netif_init()) != ESP_OK) return err;
-    err = esp_event_loop_create_default();
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
-    if (!esp_netif_create_default_wifi_ap()) return ESP_ERR_NO_MEM;
-    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-    if ((err = esp_wifi_init(&init)) != ESP_OK) return err;
-    if ((err = esp_wifi_set_storage(WIFI_STORAGE_RAM)) != ESP_OK) return err;
-    wifi_config_t config = {0};
-    memcpy(config.ap.ssid, auth.ssid, ssid_len);
-    memcpy(config.ap.password, auth.password, pass_len);
-    config.ap.ssid_len = ssid_len;
-    config.ap.channel = CONFIG_PSK_AP_CHANNEL;
-    config.ap.max_connection = 4;
-    config.ap.authmode = WIFI_AUTH_WPA2_PSK;
-    if ((err = esp_wifi_set_mode(WIFI_MODE_AP)) != ESP_OK) return err;
-    if ((err = esp_wifi_set_config(WIFI_IF_AP, &config)) != ESP_OK) return err;
-    return esp_wifi_start();
-}
-
-static void web_task(void *arg)
-{
-    (void)arg;
-    esp_err_t err = start_ap();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "AP startup failed: %s; check C6 ESP-Hosted firmware/SDIO. RX continues.", esp_err_to_name(err));
-        ota_update_confirm(false);
-        vTaskDeleteWithCaps(NULL);
-        return;
-    }
-    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.core_id = 1;
-    config.task_priority = 3;
-    config.stack_size = 8192;
-    /* The update handler writes flash, so the stack must not land in SPM. */
-    config.task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA;
-    config.max_open_sockets = 5;
-    config.max_uri_handlers = 24;
-    config.lru_purge_enable = true;
-    config.recv_wait_timeout = 2;
-    config.send_wait_timeout = 2;
-    httpd_handle_t server = NULL;
-    err = httpd_start(&server, &config);
     const httpd_uri_t routes[] = {
         {.uri = "/api/rx", .method = HTTP_GET, .handler = receive_handler},
         {.uri = "/api/status", .method = HTTP_GET, .handler = status_handler},
@@ -311,34 +216,9 @@ static void web_task(void *arg)
         {.uri = "/api/config", .method = HTTP_POST, .handler = config_handler},
         {.uri = "/api/image", .method = HTTP_GET, .handler = image_handler},
     };
-    for (size_t i = 0; err == ESP_OK && i < sizeof(routes)/sizeof(routes[0]); ++i)
-        err = device_auth_register(server, &routes[i]);
-    if (err == ESP_OK) err = sdr_web_register(server);
-    if (err == ESP_OK) err = ota_update_register(server);
-    bool healthy = err == ESP_OK;
-    if (err != ESP_OK) {
-        if (server) httpd_stop(server);
-        ESP_LOGE(TAG, "HTTP startup failed: %s", esp_err_to_name(err));
-    } else {
-        ESP_LOGI(TAG, "AP ready; Android device API at 192.168.4.1 (credentials on screen or 'SDR PAIR')");
-        esp_err_t audio=sdr_audio_wifi_start();
-        if(audio!=ESP_OK){ESP_LOGE(TAG,"Wi-Fi audio startup failed: %s",esp_err_to_name(audio));healthy=false;}
+    for (size_t i = 0; i < sizeof(routes)/sizeof(routes[0]); ++i) {
+        const esp_err_t err = api_auth_register(server, &routes[i]);
+        if (err != ESP_OK) return err;
     }
-    /* A new image must survive a while, not just start, before it is kept. */
-    if (healthy) vTaskDelay(pdMS_TO_TICKS(30000));
-    ota_update_confirm(healthy);
-    vTaskDeleteWithCaps(NULL);
-}
-
-const char *rx_web_boot_id(void) { return s_boot_id; }
-
-esp_err_t rx_web_start(rx_web_config_cb_t config_cb)
-{
-    s_config_cb = config_cb;
-    snprintf(s_boot_id, sizeof(s_boot_id), "%08" PRIx32 "%08" PRIx32, esp_random(), esp_random());
-    /* P4 SPM satisfies INTERNAL but IDF 5.5's flash cache guard rejects an
-     * SPM stack. NVS initialization must run from DRAM (DMA-capable SRAM). */
-    return xTaskCreatePinnedToCoreWithCaps(web_task, "rx_ap_start", 6144, NULL, 3, NULL, 1,
-                                         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA) == pdPASS ?
-        ESP_OK : ESP_ERR_NO_MEM;
+    return ESP_OK;
 }

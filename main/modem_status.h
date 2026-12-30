@@ -1,10 +1,9 @@
 #pragma once
-const char *rx_web_boot_id(void);
-
+/* Snapshot of the modem, published by the session and read by every front end. */
 #include <stdbool.h>
-#include "esp_err.h"
-#include "psk_modes.h"
+#include <stdint.h>
 #include "content_service.h"
+#include "psk_modes.h"
 
 typedef struct {
     psk_mode_t mode;
@@ -26,11 +25,7 @@ typedef struct {
     psk_mode_t tx_mode;
     int tx_tone_hz, display_role, tx_enabled;
     char tx_text[256];
-} rx_web_status_t;
+} modem_status_t;
 
-typedef bool (*rx_web_config_cb_t)(psk_mode_t mode, int tone_hz, int content_type);
-
-/* Starts on core 1; a missing C6 does not prevent the audio tasks starting. */
-esp_err_t rx_web_start(rx_web_config_cb_t config_cb);
-void rx_web_set_status(const rx_web_status_t *status);
-void rx_web_get_status(rx_web_status_t *status);
+void modem_status_set(const modem_status_t *status);
+void modem_status_get(modem_status_t *status);

@@ -1,7 +1,7 @@
 #include "ota_update.h"
 #include <stdlib.h>
 #include <string.h>
-#include "device_auth.h"
+#include "api_auth.h"
 #include "esp_app_desc.h"
 #include "esp_app_format.h"
 #include "esp_log.h"
@@ -124,7 +124,7 @@ static esp_err_t ota_handler(httpd_req_t *req)
 esp_err_t ota_update_register(httpd_handle_t server)
 {
     const httpd_uri_t route = {.uri = "/api/ota", .method = HTTP_POST, .handler = ota_handler};
-    return device_auth_register(server, &route);
+    return api_auth_register(server, &route);
 }
 
 void ota_update_confirm(bool healthy)
