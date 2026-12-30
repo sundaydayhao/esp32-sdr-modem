@@ -15,7 +15,11 @@ static lv_indev_data_t test_touch_data;
 static adsb_aircraft_t mock_aircraft[ADSB_MAX_AIRCRAFT];
 static size_t mock_aircraft_count;
 size_t sdr_service_get_aircraft(adsb_aircraft_t *out,size_t cap){size_t n=mock_aircraft_count<cap?mock_aircraft_count:cap;memcpy(out,mock_aircraft,n*sizeof(*out));return n;}
-void sdr_service_get_status(sdr_status_t *out) { *out = mock_sdr; }
+void sdr_service_get_status(sdr_status_t *out)
+{
+    *out = mock_sdr;
+    out->view_center_hz = out->active_frequency_hz - (out->replay_source ? 0 : sdr_tune_offset_hz(out->config.mode));
+}
 bool sdr_service_configure(const sdr_config_t *c, char *error, size_t size)
 {
     ++mock_configure_calls;
@@ -668,7 +672,7 @@ int main(void)
         ++mock_sdr.waterfall_sequence;sdr_display_render(&state);
     }
     screenshot("lcd-sdr-ssb.ppm");
-    check_frequency_axis("6.930", "7.074", "7.218");
+    check_frequency_axis("6.858", "7.002", "7.146");
     /* A one-bin carrier in a bin skipped by nearest-neighbor reduction
      * must remain visible when 512 bins are drawn into 452 pixels. */
     memset(mock_sdr.fft,130,sizeof(mock_sdr.fft));mock_sdr.fft[8]=220;

@@ -487,7 +487,7 @@ static void marker(lv_event_t *e)
         if (view_epoch(&snapshot) != generation) return; /* Wait for the new plot to be drawn. */
         if ((!scan && !snapshot.streaming) || (scan && !snapshot.scan_coverage)) return;
         rf_drag_left = scan ? snapshot.config.scan_start_hz :
-            snapshot.active_frequency_hz - snapshot.sample_rate_hz / 2.0;
+            snapshot.view_center_hz - snapshot.sample_rate_hz / 2.0;
         rf_drag_span = scan ? snapshot.config.scan_stop_hz - snapshot.config.scan_start_hz : snapshot.sample_rate_hz;
         if (rf_drag_span <= 0 || cw < 2) return;
         rf_drag_epoch = view_epoch(&snapshot);
@@ -1236,11 +1236,12 @@ void sdr_display_render(const display_state_t *state)
     lv_obj_set_state(scan_peak_button,LV_STATE_DISABLED,dirty||!snapshot.scan_peak_hz);
     lv_bar_set_value(work_progress,replay_page?(snapshot.sd.replay_total?(uint64_t)snapshot.sd.replay_bytes*100/snapshot.sd.replay_total:0):
         scanning?snapshot.scan_coverage:0,LV_ANIM_OFF);
-    uint32_t center = snapshot.active_frequency_hz, span = snapshot.sample_rate_hz;
+    uint32_t center = snapshot.view_center_hz, span = snapshot.sample_rate_hz;
+    uint32_t dial = snapshot.active_frequency_hz;
     double left = c->mode == SDR_SCANNER ? c->scan_start_hz : center - span / 2.0,
            right = c->mode == SDR_SCANNER ? c->scan_stop_hz : center + span / 2.0;
     if (!rf_dragging) {
-        int cursor_x = right > left ? (int)llround((center - left) * (cw - 1) / (right - left)) : cw / 2;
+        int cursor_x = right > left ? (int)llround((dial - left) * (cw - 1) / (right - left)) : cw / 2;
         if (cursor_x < 0) cursor_x = 0;
         if (cursor_x > cw - 2) cursor_x = cw - 2;
         lv_obj_set_x(rf_cursor, cursor_x);

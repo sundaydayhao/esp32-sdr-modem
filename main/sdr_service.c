@@ -44,6 +44,7 @@ static sdr_config_t s_active;
 static uint32_t s_active_generation, s_active_rf, s_last_sequence;
 static int64_t s_settle_until, s_last_samples;
 static uint32_t s_scan_hz, s_scan_index, s_scan_frames;
+static bool s_dc_report;
 static uint8_t *s_scan_seen;
 static bool s_have_sequence, s_tune_pending;
 static sdr_ook_t s_ook;
@@ -253,6 +254,15 @@ static void message_line(const char *line, void *ctx)
     }
     unlock();
 }
+/* Logs what DC the hardware cancellation leaves behind, in ADC codes. */
+static void report_dc(const uint8_t *iq, size_t bytes)
+{
+    uint32_t sum_i = 0, sum_q = 0, pairs = bytes / 2;
+    if (!pairs) return;
+    for (size_t n = 0; n + 1 < bytes; n += 2) { sum_i += iq[n]; sum_q += iq[n + 1]; }
+    ESP_LOGI(TAG, "ADC DC residual I=%.2f Q=%.2f LSB", (double)sum_i / pairs - 127.5,
+             (double)sum_q / pairs - 127.5);
+}
 static void request_tune(uint32_t rf)
 {
     uint32_t hardware;
@@ -262,6 +272,7 @@ static void request_tune(uint32_t rf)
         .sample_rate_hz = sdr_sample_rate(s_active.mode), .tuner_gain_tenths_db = s_active.gain_tenths_db,
         .baseband_init = true, .frontend = s_active.frontend, .generation = s_active_generation};
     s_active_rf = rf; s_have_sequence = false;
+    s_dc_report = s_active.mode != SDR_SCANNER && s_active.mode != SDR_ADSB; /* scanner hops too often */
     s_tune_pending=!s_replay_source;s_scan_frames=0;
     if(s_replay_source)s_settle_until=0;
     dsp_waterfall_reset(s_fft);
@@ -282,6 +293,7 @@ static void worker(void *arg)
             xQueueReset(s_decode); xQueueReset(s_monitor);
             sdr_ook_reset(&s_ook);s_ook_frame_count=0;
             sdr_demod_init(s_demod, s_active.mode, pcm_received, NULL);
+            sdr_demod_set_live(s_demod, !s_replay_source);
             sdr_digital_init(s_digital, s_active.mode, message_line, NULL);
             adsb_receiver_reset(s_adsb);
             /* The scanner waits for several lines per hop; emit them faster there. */
@@ -321,8 +333,13 @@ static void worker(void *arg)
                 if (gap) {
                     lock();if(s_phone)sdr_audio_gap(s_phone);unlock();
                     sdr_demod_init(s_demod, s_active.mode, pcm_received, NULL);
+                    sdr_demod_set_live(s_demod, !block->replay);
                     adsb_receiver_discontinuity(s_adsb); sdr_ook_reset(&s_ook);
                     sdr_digital_init(s_digital, s_active.mode, message_line, NULL);
+                }
+                if (s_dc_report && !block->replay) {
+                    s_dc_report = false;
+                    report_dc(block->iq, block->bytes);
                 }
                 int64_t started = now;
                 if (s_active.mode == SDR_ADSB) adsb_receiver_push_iq(s_adsb, block->iq, block->bytes);
@@ -339,7 +356,8 @@ static void worker(void *arg)
                 if(s_generation==s_active_generation && block->replay)s_replay_processed+=block->bytes;
                 uint32_t elapsed = (uint32_t)(esp_timer_get_time() - started);
                 if (elapsed > s_status.dsp_max_us) s_status.dsp_max_us = elapsed;
-                if(s_generation==s_active_generation){s_status.streaming = true;s_status.active_frequency_hz = s_active_rf;}
+                if(s_generation==s_active_generation){s_status.streaming = true;s_status.active_frequency_hz = s_active_rf;
+                    s_status.view_center_hz = s_active_rf - (block->replay ? 0 : sdr_tune_offset_hz(s_active.mode));}
                 ++s_status.iq_blocks;
                 s_status.processed_bytes += block->bytes;
                 unlock(); s_last_samples = now;

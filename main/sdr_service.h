@@ -8,6 +8,7 @@
 typedef struct {
     sdr_config_t config;
     uint32_t generation, active_frequency_hz, sample_rate_hz;
+    uint32_t view_center_hz; /* RF at the middle of fft[]: the dial minus the tune offset */
     uint32_t view_generation; /* Configuration changes only, not scan hops. */
     uint32_t scan_step, scan_steps, scan_sweeps, scan_coverage, scan_peak_hz;
     uint8_t scan_peak_level;

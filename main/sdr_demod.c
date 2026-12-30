@@ -40,6 +40,7 @@ bool sdr_demod_init(sdr_demod_t *d, sdr_mode_t mode, sdr_pcm_cb_t cb, void *cont
     if (!d || !cb || !sdr_mode_has_audio(mode)) return false;
     memset(d, 0, sizeof(*d));
     d->mode = mode; d->callback = cb; d->context = context;
+    d->remove_dc = mode == SDR_WFM; /* harmless to wideband FM */
     d->agc = mode != SDR_WFM && mode != SDR_NFM;
     d->agc_release = expf(-1.0f / (AGC_RELEASE_S * SDR_AUDIO_RATE));
     float sum = 0;
@@ -68,6 +69,13 @@ bool sdr_demod_init(sdr_demod_t *d, sdr_mode_t mode, sdr_pcm_cb_t cb, void *cont
     if (mode == SDR_CW) d->osc_step = 2 * PI * SDR_CW_PITCH_HZ / SDR_AUDIO_RATE;
     if (mode == SDR_DRM) d->osc_step = 2 * PI * SDR_DRM_IF_HZ / SDR_AUDIO_RATE;
     return true;
+}
+void sdr_demod_set_live(sdr_demod_t *d, bool live)
+{
+    if (!d) return;
+    d->shift = live && sdr_tune_offset_hz(d->mode) == SDR_IF_OFFSET_HZ;
+    /* On recorded AM the carrier itself sits at 0 Hz: do not notch it. */
+    d->remove_dc = live || d->mode == SDR_WFM;
 }
 /* Stores a sample in a mirrored delay line and returns the new write position,
  * where the window newest..oldest starts. */
@@ -115,6 +123,16 @@ static float coherent_audio(sdr_demod_t *d, float i, float q)
 static void sample(sdr_demod_t *d, uint8_t raw_i, uint8_t raw_q)
 {
     float i = ((float)raw_i - 127.5f) / 128.0f, q = ((float)raw_q - 127.5f) / 128.0f;
+    if (d->remove_dc) sdr_dc_remove(&d->dc, &i, &q);
+    if (d->shift) { /* multiply by (-j)^n: moves +fs/4 down to 0 Hz */
+        float t = i;
+        switch (d->shift_phase++ & 3) {
+        case 1: i = q; q = -t; break;
+        case 2: i = -i; q = -q; break;
+        case 3: i = -q; q = t; break;
+        default: break;
+        }
+    }
     if (d->mode == SDR_WFM) {
         d->chan_pos = push_mirrored(d->chan_i, d->chan_q, d->chan_pos, SDR_WFM_TAPS, i, q);
         i = dsp_dotprod(d->chan_i + d->chan_pos, d->chan_taps, SDR_WFM_TAPS);

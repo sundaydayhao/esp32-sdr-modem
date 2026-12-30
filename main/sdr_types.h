@@ -16,6 +16,10 @@
 #define SDR_AIS_CHANNEL_HZ 25000
 #define SDR_LBJ_FREQUENCY_HZ 821237500U
 #define SDR_LBJ_OFFSET_HZ 25000
+/* Voice modes tune a quarter of the IQ rate below the dial, so the ADC DC term
+ * falls outside the channel. Must stay SDR_IQ_RATE / 4: the demodulator shifts
+ * by rotating through 1, -j, -1, j. */
+#define SDR_IF_OFFSET_HZ (SDR_IQ_RATE / 4)
 #define SDR_AUDIO_RATE 48000U
 #define SDR_FFT_BINS 512U
 #define SDR_RECORD_LIMIT (512U * 1024U)

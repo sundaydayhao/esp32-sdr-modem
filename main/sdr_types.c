@@ -11,7 +11,13 @@ const char *sdr_mode_name(sdr_mode_t mode)
 bool sdr_mode_has_audio(sdr_mode_t mode) { return (mode >= SDR_USB && mode <= SDR_NFM) || (mode >= SDR_CW && mode <= SDR_DRM); }
 uint32_t sdr_tune_offset_hz(sdr_mode_t mode)
 {
-    return mode == SDR_CW ? SDR_CW_PITCH_HZ : mode == SDR_LBJ ? SDR_LBJ_OFFSET_HZ : 0;
+    switch (mode) {
+    case SDR_CW: return SDR_CW_PITCH_HZ;
+    case SDR_LBJ: return SDR_LBJ_OFFSET_HZ;
+    case SDR_USB: case SDR_LSB: case SDR_DSB:
+    case SDR_AM: case SDR_SAM: case SDR_NFM: return SDR_IF_OFFSET_HZ;
+    default: return 0;
+    }
 }
 uint32_t sdr_sample_rate(sdr_mode_t mode) { return mode == SDR_ADSB ? 2000000U : SDR_IQ_RATE; }
 

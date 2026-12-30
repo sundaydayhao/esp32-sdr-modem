@@ -66,8 +66,24 @@ static void check_cw_and_coherent(void)
     assert(if_tone*2>total*.95);
     puts("PASS CW pitch and selectivity, DSB/SAM carrier recovery, DRM IF output");
 }
+/* Offset-tuned voice modes: a large DC error must not reach the audio. */
+static void check_offset_tuning(void)
+{
+    feed_live=true;
+    const int modes[]={SDR_USB,SDR_LSB,SDR_AM,SDR_NFM,SDR_DSB,SDR_SAM};
+    for(unsigned k=0;k<6;k++){
+        assert(sdr_tune_offset_hz(modes[k])==SDR_IF_OFFSET_HZ);
+        feed_tone(modes[k],modes[k]==SDR_LSB?-1:1);
+        double share=tone_power(1000)*2/energy();
+        printf("%s offset tuned with DC error: tone share %.2f\n",sdr_mode_name(modes[k]),share);
+        assert(share>.95);
+    }
+    feed_live=false;
+    puts("PASS offset tuning keeps the ADC DC term out of the channel");
+}
 int main(void)
 {
+    check_offset_tuning();
     check_cw_and_coherent();
     check_demod();
     check_weak_signal();

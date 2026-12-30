@@ -6,6 +6,7 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "sdr_dc.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 
@@ -22,6 +23,7 @@ struct dsp_waterfall {
     size_t fft_windows_seen;
     uint32_t test_phase;
     bool average_ready;
+    sdr_dc_t dc;
 };
 
 static const char *TAG = "dsp";
@@ -144,8 +146,10 @@ esp_err_t dsp_waterfall_push_iq(dsp_waterfall_t *dsp, const uint8_t *iq, size_t 
     const size_t n = dsp->cfg.fft_size;
     for (size_t i = 0; i + 1 < len; i += 2) {
         size_t pos = dsp->samples_used++;
-        dsp->iq[2 * pos] = (((float)iq[i] - 127.5f) / 128.0f) * dsp->window[pos];
-        dsp->iq[2 * pos + 1] = (((float)iq[i + 1] - 127.5f) / 128.0f) * dsp->window[pos];
+        float re = ((float)iq[i] - 127.5f) / 128.0f, im = ((float)iq[i + 1] - 127.5f) / 128.0f;
+        sdr_dc_remove(&dsp->dc, &re, &im); /* no centre spike on the plot */
+        dsp->iq[2 * pos] = re * dsp->window[pos];
+        dsp->iq[2 * pos + 1] = im * dsp->window[pos];
         if (dsp->samples_used == n) {
             dsp->fft_windows_seen++;
             size_t decimation = dsp->cfg.fft_line_decimation ? dsp->cfg.fft_line_decimation : 1;

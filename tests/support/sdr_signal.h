@@ -14,6 +14,8 @@
 extern sdr_demod_t demod;
 extern int16_t audio[96000];
 extern size_t audio_count;
+/* Live tuner: the signal sits SDR_IF_OFFSET_HZ up, with a DC error on I/Q. */
+extern bool feed_live;
 
 /* PCM sink for sdr_demod_init(): appends to audio[]. */
 void pcm(const int16_t *samples, size_t n, void *context);

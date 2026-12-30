@@ -3,6 +3,7 @@
 sdr_demod_t demod;
 int16_t audio[96000];
 size_t audio_count;
+bool feed_live;
 
 void pcm(const int16_t *samples, size_t n, void *context)
 {
@@ -31,6 +32,7 @@ static double dither(void)
 void feed(sdr_mode_t mode,int sign,double level,double interferer,bool agc)
 {
     audio_count=0; assert(sdr_demod_init(&demod,mode,pcm,NULL));demod.agc=demod.agc&&agc;
+    sdr_demod_set_live(&demod,feed_live);
     uint8_t bytes[202]; double phase=0;
     for(unsigned n=0;n<288000;){
         unsigned pairs=101;if(n+pairs>288000)pairs=288000-n;
@@ -49,8 +51,13 @@ void feed(sdr_mode_t mode,int sign,double level,double interferer,bool agc)
             /* A weak input only spans a couple of ADC codes: dither it like
              * receiver noise would, or quantization harmonics dominate. */
             double noise_i=level<1?dither():0,noise_q=level<1?dither():0;
-            bytes[k*2]=u8(amp*(cos(phase)+interferer*cos(other))+noise_i);
-            bytes[k*2+1]=u8(amp*(sin(phase)+interferer*sin(other))+noise_q);
+            double re=amp*(cos(phase)+interferer*cos(other)),im=amp*(sin(phase)+interferer*sin(other));
+            if(feed_live){
+                double shift=2*PI*SDR_IF_OFFSET_HZ*n/288000,x=re;
+                re=x*cos(shift)-im*sin(shift)+.2;im=x*sin(shift)+im*cos(shift)-.15;
+            }
+            bytes[k*2]=u8(re+noise_i);
+            bytes[k*2+1]=u8(im+noise_q);
         }
         /* Deliberately split between I and Q to exercise byte-fragment state. */
         sdr_demod_push(&demod,bytes,1);sdr_demod_push(&demod,bytes+1,pairs*2-1);
