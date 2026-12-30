@@ -1,0 +1,50 @@
+/* USB/LSB/AM/NFM/WFM demodulation, AGC and selectivity. */
+#include <assert.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "sdr_signal.h"
+
+static void check_demod(void)
+{
+    for(int side=SDR_USB;side<=SDR_LSB;side++){
+        feed_tone(side,side==SDR_USB?1:-1);double wanted=energy();
+        assert(tone_power(1000)>tone_power(3000)*100);
+        feed_tone(side,side==SDR_USB?-1:1);double rejected=energy();
+        double rejection=10*log10(wanted/fmax(1,rejected));
+        printf("%s opposite sideband rejection %.1f dB\n",sdr_mode_name(side),rejection);assert(rejection>35);
+    }
+    for(int mode=SDR_AM;mode<=SDR_NFM;mode++){
+        feed_tone(mode,1);double fundamental=tone_power(1000),off=tone_power(3000);
+        printf("%s PCM=%zu tone/off %.1f dB\n",sdr_mode_name(mode),audio_count,10*log10(fundamental/fmax(off,1)));
+        assert(fundamental>10000&&fundamental>off*100);
+    }
+}
+static void check_weak_signal(void)
+{
+    const int modes[]={SDR_USB,SDR_LSB,SDR_AM};
+    for(unsigned k=0;k<3;k++){
+        int sign=modes[k]==SDR_LSB?-1:1;
+        feed(modes[k],sign,.03,0,false);int fixed=peak();
+        feed(modes[k],sign,.03,0,true);int weak=peak();
+        assert(tone_power(1000)>tone_power(3000)*30);
+        feed(modes[k],sign,1,0,true);int strong=peak();
+        printf("%s AGC peak: weak %d (fixed gain %d), strong %d\n",sdr_mode_name(modes[k]),weak,fixed,strong);
+        assert(fixed<1000&&weak>5000&&strong>8000&&strong<13000);
+    }
+    feed(SDR_NFM,1,.4,1.2,false);
+    double share=tone_power(1000)*2/energy();
+    printf("NFM with stronger +16 kHz carrier: tone share %.2f\n",share);
+    assert(share>.97);
+    feed(SDR_WFM,1,.08,0,false);assert(tone_power(1000)>tone_power(3000)*10);
+    puts("PASS weak signal AGC and NFM adjacent-carrier rejection");
+}
+
+int main(void)
+{
+    check_demod();
+    check_weak_signal();
+    return 0;
+}

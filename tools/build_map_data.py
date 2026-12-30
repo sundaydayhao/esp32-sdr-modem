@@ -1,4 +1,4 @@
-"""Build the offline coastline shared by LCD and web (Natural Earth, public domain).
+"""Build the offline coastline for the LCD (Natural Earth, public domain).
 
 Only reads ESRI PolyLine coordinates; stdlib only. The downloaded source archive
 is cached under build/. Review the SHA-256 in the output when regenerating.
@@ -37,6 +37,5 @@ header+='#pragma once\n#include <stdint.h>\nstatic const int16_t sdr_coastline[]
 header+='\n'.join(','.join('{%d,%d}'%tuple(p) for p in line)+',{32767,32767},' for line in paths)
 header+='\n};\n'
 (root/'main/sdr_map_data.h').write_text(header,encoding='utf-8')
-(root/'main/map_data.json').write_text(json.dumps({'scale':100,'source':'Natural Earth 110m / public domain','paths':paths},separators=(',',':')),encoding='utf-8')
 print('Source',url,'SHA256',hashlib.sha256(data).hexdigest())
 print('Coastline paths',len(paths),'vertices',sum(map(len,paths)))
