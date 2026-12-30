@@ -53,7 +53,10 @@ bool sdr_service_replay_start(const char *file,sdr_mode_t mode,char *error,size_
     snprintf(mock_sdr.sd.message,sizeof(mock_sdr.sd.message),"SD replay / recorded IQ, not live RF");
     ++mock_sdr.generation;return true;
 }
-bool device_auth_get(device_auth_info_t *info){(void)info;return false;}
+bool device_auth_get(device_auth_info_t *info){
+    *info=(device_auth_info_t){.name="ESP32-SDR-demo",.code="abcdefgh"};return true;}
+static int mock_passkey=-1;
+int ble_provision_passkey(void){return mock_passkey;}
 void sdr_service_replay_stop(void){mock_sdr.replaying=false;mock_sdr.config.enabled=false;mock_sdr.sd.state=SDR_SD_IDLE;}
 
 static uint16_t framebuffer[1024 * 600], draw_buffer[1024 * 50];
@@ -61,6 +64,34 @@ static display_state_t state;
 static spectrum_t spectrum;
 
 static content_status_t mock_status;
+/* Stand-ins for the network: flat synthetic tiles, clearly not geography. */
+static map_tiles_state_t mock_tiles_state = MAP_TILES_OFFLINE;
+map_tiles_state_t map_tiles_draw(uint16_t *canvas_pixels, int w, int h, const sdr_map_view_t *view)
+{
+    static uint16_t tile[SDR_MAP_TILE * SDR_MAP_TILE];
+    sdr_map_tile_t tiles[24];
+    const unsigned count = sdr_map_tiles(view, w, h, tiles, 24);
+    sdr_map_clear(canvas_pixels, w, h);
+    if (mock_tiles_state != MAP_TILES_READY) return mock_tiles_state;
+    for (unsigned n = 0; n < count; ++n) {
+        for (int i = 0; i < SDR_MAP_TILE * SDR_MAP_TILE; ++i)
+            tile[i] = i % SDR_MAP_TILE < 2 || i / SDR_MAP_TILE < 2 ? 0x8410
+                      : (tiles[n].x + tiles[n].y) & 1 ? 0xEF7D : 0xDEFB;
+        sdr_map_blit(canvas_pixels, w, h, tiles[n].left, tiles[n].top, tile);
+    }
+    return mock_tiles_state;
+}
+const char *map_tiles_attribution(void) { return "Synthetic test tiles"; }
+static net_uplink_status_t mock_uplink;
+static unsigned mock_uplink_sets;
+void net_uplink_get_status(net_uplink_status_t *out) { *out = mock_uplink; }
+esp_err_t net_uplink_set(const char *ssid, const char *password)
+{
+    if (password[0] && strlen(password) < 8) return ESP_ERR_INVALID_ARG;
+    snprintf(mock_uplink.ssid, sizeof(mock_uplink.ssid), "%s", ssid);
+    ++mock_uplink_sets;
+    return ESP_OK;
+}
 void content_get_status(content_status_t *out) { *out = mock_status; }
 void content_copy_image(uint8_t *pixels, content_status_t *out) {
     *out = mock_status;
@@ -574,22 +605,35 @@ int main(void)
     assert(lv_obj_has_flag(aircraft_pins[2],LV_OBJ_FLAG_HIDDEN));
     lv_obj_send_event(aircraft_rows[1],LV_EVENT_CLICKED,NULL);sdr_display_render(&state);
     assert(!strcmp(selected_icao,"4CA123")&&fabs(map_view.longitude-4.6)<.00001);
-    lv_obj_send_event(map_buttons[1],LV_EVENT_CLICKED,NULL);assert(fabs(map_view.span-.075)<.000001);
+    lv_obj_send_event(map_buttons[1],LV_EVENT_CLICKED,NULL);assert(map_view.zoom==14);
     lv_obj_send_event(map_buttons[0],LV_EVENT_CLICKED,NULL);assert(map_auto);
     mock_aircraft_count=0;map_dirty=true;sdr_display_render(&state);assert(!lv_obj_has_flag(map_empty,LV_OBJ_FLAG_HIDDEN));
     screenshot("lcd-sdr-adsb-empty.ppm");
-    /* Actual OSM geography, explicitly simulated aircraft; check regional detail
-     * survives street-scale zoom and labels never substitute stale positions. */
-    mock_aircraft_count=2;
+    /* Downloaded tiles (synthetic here) under explicitly simulated aircraft. */
+    mock_aircraft_count=2;mock_tiles_state=MAP_TILES_READY;
     mock_aircraft[0]=(adsb_aircraft_t){.icao="ABC001",.callsign="HOST SZ",.has_position=true,.latitude=22.57,.longitude=114.06,.has_altitude=true,.altitude_feet=7800};
     mock_aircraft[1]=(adsb_aircraft_t){.icao="ABC002",.callsign="HOST SZX",.has_position=true,.latitude=22.64,.longitude=113.82,.has_altitude=true,.altitude_feet=4000};
-    map_view=(sdr_map_view_t){22.60,114.05,.75};map_auto=false;map_dirty=true;
-    sdr_display_render(&state);assert(sdr_map_has_detail(&map_view));screenshot("lcd-sdr-map-region.ppm");
-    lv_obj_send_event(aircraft_rows[0],LV_EVENT_CLICKED,NULL);sdr_display_render(&state);
-    lv_obj_send_event(map_buttons[1],LV_EVENT_CLICKED,NULL);sdr_display_render(&state);
-    assert(sdr_map_meters_per_pixel(&map_view,cw)<20);
-    unsigned non_grid=0;for(int n=0;n<cw*ch;++n)if(map_pixels[n]==0x3A2B||map_pixels[n]==0x6B91)++non_grid;
-    assert(non_grid>100);screenshot("lcd-sdr-map-detail.ppm");
+    map_auto=true;map_dirty=true;
+    sdr_display_render(&state);assert(map_view.zoom>=9&&map_view.zoom<=11);screenshot("lcd-sdr-map-tiles.ppm");
+    /* Network panel: reject a short password, then save and close. */
+    lv_obj_send_event(network_button,LV_EVENT_CLICKED,NULL);
+    assert(!lv_obj_has_flag(network_panel,LV_OBJ_FLAG_HIDDEN)&&!lv_obj_has_flag(network_keys,LV_OBJ_FLAG_HIDDEN));
+    lv_obj_t *connect=lv_obj_get_child(network_panel,6);
+    lv_obj_send_event(connect,LV_EVENT_CLICKED,NULL);assert(!mock_uplink_sets);
+    lv_textarea_set_text(network_ssid,"Test hotspot");lv_textarea_set_text(network_password,"short");
+    lv_obj_send_event(connect,LV_EVENT_CLICKED,NULL);
+    assert(!mock_uplink_sets&&!lv_obj_has_flag(network_panel,LV_OBJ_FLAG_HIDDEN));
+    lv_textarea_set_text(network_password,"long enough");screenshot("lcd-sdr-map-network.ppm");
+    lv_obj_send_event(connect,LV_EVENT_CLICKED,NULL);
+    assert(mock_uplink_sets==1&&!strcmp(mock_uplink.ssid,"Test hotspot"));
+    assert(lv_obj_has_flag(network_panel,LV_OBJ_FLAG_HIDDEN)&&lv_obj_has_flag(network_keys,LV_OBJ_FLAG_HIDDEN));
+    /* A phone pairing over Bluetooth: the passkey shows above any page. */
+    mock_passkey=4207;for(int i=0;i<20;++i){lv_tick_inc(40);lv_timer_handler();}
+    assert(!lv_obj_has_flag(passkey_box,LV_OBJ_FLAG_HIDDEN));
+    assert(strstr(lv_label_get_text(lv_obj_get_child(passkey_box,0)),"004207"));
+    screenshot("lcd-sdr-bluetooth-pairing.ppm");
+    mock_passkey=-1;for(int i=0;i<20;++i){lv_tick_inc(40);lv_timer_handler();}
+    assert(lv_obj_has_flag(passkey_box,LV_OBJ_FLAG_HIDDEN));
     lv_dropdown_set_selected(mode,SDR_WFM);mode_changed(NULL);apply(NULL);
     mock_sdr.active_frequency_hz=mock_sdr.config.frequency_hz;mock_sdr.sample_rate_hz=288000;
     mock_sdr.audio_frames=1500;mock_sdr.audio_level=18000;

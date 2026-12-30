@@ -6,19 +6,19 @@
 
 | 项目 | 说明 |
 | --- | --- |
-| 热点名称 | `ESP32-SDR-xxxx` |
-| WPA2 密码 | 10 位 |
+| 设备名称 | `ESP32-SDR-xxxx`（蓝牙与 DHCP 名称） |
 | 安全码 | 8 位，调用接口与收听音频时使用 |
 
-查看方式：点按 LCD 接收机页面底部的提示行，或在 USB 串口发送 `SDR PAIR`。
-`SDR PAIR RESET` 会丢弃凭据并重启生成新的（手机需要重新配对）。
+查看方式：点按 LCD 接收机页面底部的提示行打开网络面板，或在 USB 串口发送 `SDR PAIR`。
+`SDR PAIR RESET` 清除凭据、蓝牙配对和已保存的网络并重启（手机需要重新配对）。
+蓝牙配网见 [联网](NETWORKING.md)。
 
 ## 接口认证
 
 - 除 `GET /api/info`（设备发现）外，所有 HTTP 接口要求请求头 `Authorization: Bearer <安全码>`。
 - UDP 音频订阅报文为 `WFM-LISTEN 2 <安全码>\n`。
 - `/api/info` 的 `api_version` 升为 2，旧版手机应用需要更新。
-- 传输为明文 HTTP/UDP，机密性依赖 Wi-Fi 链路加密；不要在开放或不可信网络上使用。
+- 传输为明文 HTTP/UDP，机密性依赖所连网络；同一热点或路由器上的其他设备能看到安全码，不要在开放或不可信网络上使用。
 
 ## 固件升级 (OTA)
 
@@ -29,7 +29,7 @@
 上传方式：手机应用“连接设备 → 固件升级”，选择 `esp32_sdr_modem.bin`；或
 
 ```
-python tools/ota_upload.py 192.168.4.1 build-sdr/esp32_sdr_modem.bin
+python tools/ota_upload.py <设备IP> build-sdr/esp32_sdr_modem.bin
 ```
 
 首次启用需要用 USB 完整烧录一次（bootloader 要带回退功能）。

@@ -1,11 +1,26 @@
-menu "PSK receiver hotspot"
-    config PSK_AP_SSID
-        string "Wi-Fi hotspot name prefix (a per-device suffix is added)"
+menu "Device identity"
+    config SDR_DEVICE_NAME
+        string "Device name prefix for Bluetooth and DHCP (a per-device suffix is added)"
         default "ESP32-SDR"
-    config PSK_AP_CHANNEL
-        int "Wi-Fi channel"
-        range 1 13
-        default 6
+endmenu
+
+menu "Aircraft map (online tiles)"
+    config PSK_MAP_TILE_URL
+        string "Tile URL template (256 px PNG, Web Mercator, {z} {x} {y})"
+        default "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+        help
+            The OpenStreetMap community server has no service guarantee and
+            restricts heavy or commercial use. Point a product at a tile
+            service you have an agreement with.
+    config PSK_MAP_OVERLAY_URL
+        string "Optional transparent label layer drawn on top (empty for none)"
+        default ""
+    config PSK_MAP_ATTRIBUTION
+        string "Credit line shown on the map"
+        default "© OpenStreetMap contributors"
+    config PSK_MAP_USER_AGENT
+        string "HTTP User-Agent sent to the tile server"
+        default "SDR-Receiver/1.0"
 endmenu
 
 menu "RTL-SDR USB receiver"

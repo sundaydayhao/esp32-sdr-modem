@@ -11,7 +11,7 @@
 | 服务 | `modem_session` `modem_tx` `content_service` `sdr_service` `transport` | 持有状态与实时任务 |
 | 契约 | `control.h` `modem_status` `waterfall_feed` | 前端与调制解调之间仅有的通道 |
 | DSP 与协议 | `dsp` `sdr_demod` `sdr_ook` `sdr_scan` `adsb` `psk_*` `rsid` `voice_*` `modem_image` | 不持有 RTOS 资源，多数可在主机上构建和测试 |
-| 驱动 | `rtlsdr` `usb_host_service` `sdr_storage` `audio_input` `wifi_ap` `device_auth` | 硬件与持久化状态 |
+| 驱动 | `rtlsdr` `usb_host_service` `sdr_storage` `audio_input` `net_uplink` `ble_provision` `map_tiles` `device_auth` | 硬件与持久化状态 |
 
 ## 任务
 

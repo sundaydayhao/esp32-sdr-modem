@@ -3,4 +3,3 @@ local.properties
 **/build/
 *.jks
 *.keystore
-app/src/main/assets/sdr_map_region.json

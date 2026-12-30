@@ -71,8 +71,6 @@ python tools/ota_upload.py <设备IP> build-sdr/esp32_sdr_modem.bin
 | 脚本 | 生成 |
 | --- | --- |
 | `tools/build_ui_fonts.py` | `main/ui_font_*.c`（新增中文后必须重新生成；字体许可 `main/NotoSansSC-OFL.txt`） |
-| `tools/build_map_data.py` | 世界海岸线（Natural Earth，公有领域） |
-| `tools/build_regional_map.py` | 离线街道与地名（OpenStreetMap，ODbL） |
 | `tools/prepare_codec2.py` | Codec2 码本 |
 
 `components/codec2/vendor` 是只保留构建所需文件的上游子集，未修改源码。

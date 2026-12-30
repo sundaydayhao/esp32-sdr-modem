@@ -25,9 +25,6 @@ inc += ''.join('    {'+quote(k)+','+quote(v)+'},\n' for k,v in translations.item
 chars = set(''.join(translations.values()))
 for name in ['sdr_display.c','display.c','ui_theme.c']:
     chars.update((ROOT/'main'/name).read_text(encoding='utf-8'))
-for name in ['sdr_map_places.json']:
-    path=ROOT/'main'/name
-    if path.exists():chars.update(path.read_text(encoding='utf-8'))
 chars = ''.join(sorted(c for c in chars if ord(c)>126))
 converter=ROOT/'build/font-tools/node_modules/lv_font_conv/lv_font_conv.js'
 for size in [14,18,26]:

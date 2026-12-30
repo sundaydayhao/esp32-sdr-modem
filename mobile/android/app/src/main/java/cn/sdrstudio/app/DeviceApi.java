@@ -10,11 +10,11 @@ import java.nio.charset.StandardCharsets;
 /** Blocking I/O. Owned by MainActivity's single worker; never called on the UI thread. */
 final class DeviceApi {
     private final ConnectivityManager connectivity;
-    private volatile String base;
+    private volatile String base=""; // empty until a device is found
     private volatile String code="";
     DeviceApi(Context context, String address) {
         connectivity=(ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
-        setAddress(address);
+        if(!address.isEmpty())setAddress(address);
     }
     static String validateAddress(String input) {
         String value=input.trim(); if(!value.startsWith("http://"))value="http://"+value;
@@ -29,7 +29,7 @@ final class DeviceApi {
             if(!(a==10||a==192&&b==168||a==172&&b>=16&&b<=31||a==127))throw new IllegalArgumentException();
             if(u.getPort()==0||u.getPort()>65535)throw new IllegalArgumentException();
             return "http://"+host+(u.getPort()<0?"":":"+u.getPort());
-        } catch(Exception e){throw new IllegalArgumentException("请输入设备的局域网 IPv4 地址，例如 192.168.4.1");}
+        } catch(Exception e){throw new IllegalArgumentException("请输入设备的局域网 IPv4 地址，例如 192.168.43.20");}
     }
     void setAddress(String address){base=validateAddress(address);}
     String address(){return base;}
@@ -42,6 +42,7 @@ final class DeviceApi {
     void setCode(String value){code=value;}
     String code(){return code;}
     DatagramSocket openAudioSocket() throws IOException {
+        requireAddress();
         InetAddress target=InetAddress.getByName(URI.create(base).getHost());
         DatagramSocket socket=new DatagramSocket();
         try{
@@ -54,7 +55,9 @@ final class DeviceApi {
             socket.setReceiveBufferSize(12*1024);socket.setSoTimeout(200);socket.connect(target,8081);return socket;
         }catch(Exception e){socket.close();throw new IOException("无法连接设备音频",e);}
     }
+    private void requireAddress() throws IOException {if(base.isEmpty())throw new IOException("尚未设置设备地址");}
     private HttpURLConnection open(String path) throws IOException {
+        requireAddress();
         URL url=new URL(base+path);URLConnection connection=null;
         // Select only the Wi-Fi network whose route covers this device. Do not bind
         // the process: cellular Internet can continue to load map tiles.

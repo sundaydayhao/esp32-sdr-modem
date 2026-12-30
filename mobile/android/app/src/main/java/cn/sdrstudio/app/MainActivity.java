@@ -8,6 +8,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.provider.Settings;
 import android.text.*;
+import android.text.InputType;
 import android.view.*;
 import android.widget.*;
 import org.json.*;
@@ -19,6 +20,10 @@ import java.util.concurrent.*;
 public final class MainActivity extends Activity {
     static final int BG=0xff0b111b,PANEL=0xff131e2c,TEXT=0xffecf2fa,MUTED=0xff90a3bc,ACCENT=0xff5de0c0;
     private final Handler main=new Handler(Looper.getMainLooper());
+    private static final int BLUETOOTH_REQUEST=20;
+    private BleProvisioner provisioner;
+    private boolean rediscovered;
+    private String pendingSsid="",pendingPassword="";
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private DeviceApi api;
     private WfmAudioPlayer phonePlayer;
@@ -55,7 +60,7 @@ public final class MainActivity extends Activity {
     private void schedulePoll(long delay){main.removeCallbacks(poll);if(active)main.postDelayed(poll,delay);}
 
     @Override public void onCreate(Bundle saved){
-        super.onCreate(saved);copy=new UiText(this);api=new DeviceApi(this,getPreferences(0).getString("device","192.168.4.1"));api.setCode(getPreferences(0).getString("code",""));
+        super.onCreate(saved);copy=new UiText(this);api=new DeviceApi(this,getPreferences(0).getString("device",""));api.setCode(getPreferences(0).getString("code",""));
         if(BuildConfig.DEBUG&&getIntent().hasExtra("test_endpoint")){api.setAddress(getIntent().getStringExtra("test_endpoint"));simulation=true;}
         build();
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
@@ -92,7 +97,7 @@ public final class MainActivity extends Activity {
         contentScroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);contentScroll.setVerticalFadingEdgeEnabled(true);contentScroll.setFadingEdgeLength(dp(14));
         if(Build.VERSION.SDK_INT>=29){GradientDrawable thumb=new GradientDrawable();thumb.setColor(MUTED);thumb.setCornerRadius(dp(2));contentScroll.setVerticalScrollbarThumbDrawable(thumb);}
         root.addView(contentScroll,new LinearLayout.LayoutParams(-1,0,1));LinearLayout body=column();body.setPadding(dp(14),dp(12),dp(14),dp(20));contentScroll.addView(body);
-        notice=text("连接设备热点后，点击“连接”配置设备地址",13,0xffedb568);notice.setPadding(dp(10),dp(8),dp(10),dp(8));notice.setBackground(background(PANEL));
+        notice=text("打开手机热点，点击“连接”用蓝牙让设备联网",13,0xffedb568);notice.setPadding(dp(10),dp(8),dp(10),dp(8));notice.setBackground(background(PANEL));
         LinearLayout.LayoutParams noticeLayout=new LinearLayout.LayoutParams(-1,-2);noticeLayout.bottomMargin=dp(12);body.addView(notice,noticeLayout);
         receiver=column();add(body,receiver);
         LinearLayout settings=card(receiver);add(settings,text("接收模式",13,MUTED));modes=spinner(ReceiverConfig.MODES);modes.setSelection(selection);add(settings,control(modes));
@@ -182,7 +187,7 @@ public final class MainActivity extends Activity {
                 if(infoFinal!=null)simulation=simulation||"simulation".equals(infoFinal.optString("source"));
                 update(s,initial);if(planesFinal!=null)updateAircraft(planesFinal);if(modemFinal!=null)updateModem(modemFinal,modesFinal,rxFinal,bmpFinal);
                 connection.setText((simulation?"HOST TEST · ":"已连接 · ")+api.address());connection.setTextColor(ACCENT);if(initial)notice.setText(simulation?"HOST TEST / 模拟接口，非实物接收":"设备已连接，显示真实接收状态");enableControls();});
-        }catch(Exception e){main.post(()->{if(epoch!=session)return;connected=false;connection.setText("未连接 · "+api.address());connection.setTextColor(0xffedb568);notice.setText("连接失败："+friendly(e)+"。请确认手机与设备在同一网络，且安全码正确。");spectrum.stale();map.stale();enableControls();});}
+        }catch(Exception e){main.post(()->{if(epoch!=session)return;connected=false;connection.setText("未连接 · "+api.address());connection.setTextColor(0xffedb568);if(provisioner==null&&!api.address().isEmpty())notice.setText("连接失败："+friendly(e)+"。请确认手机与设备在同一网络，且安全码正确。");spectrum.stale();map.stale();enableControls();rediscover();});}
         finally{main.post(()->{if(epoch!=session)return;polling=false;schedulePoll(connected?800:2500);});}
     }
     private void update(JSONObject value,boolean force){
@@ -236,8 +241,42 @@ public final class MainActivity extends Activity {
     }
     private void receiverDialog(){LinearLayout box=column();box.setPadding(dp(20),dp(10),dp(20),0);Spinner front=spinner(ReceiverConfig.FRONTENDS);front.setSelection(config.optInt("frontend"));add(box,text("接收前端",14,MUTED));add(box,front);EditText lo=number(String.format(Locale.US,"%.6f",config.optDouble("converter_hz")/1e6));add(box,text("上变频器本振 / MHz",14,MUTED));add(box,lo);CheckBox decode=new CheckBox(this);decode.setText("USB / LSB 数字通信解码");decode.setChecked(config.optBoolean("decode"));add(box,decode);
         new AlertDialog.Builder(this).setTitle("接收设置").setView(box).setNegativeButton("取消",null).setPositiveButton("应用",(d,w)->change(c->{c.put("frontend",front.getSelectedItemPosition());c.put("converter_hz",ReceiverConfig.mhz(lo.getText().toString()));c.put("decode",decode.isChecked());})).show();}
-    private void connectionDialog(){LinearLayout box=column();box.setPadding(dp(20),dp(10),dp(20),0);add(box,text("在开发板屏幕底部点按查看热点名称、密码和安全码。\n先连接该热点，再填写设备地址与安全码。",14,TEXT));EditText address=new EditText(this);address.setSingleLine(true);address.setText(api.address().substring(7));add(box,address);EditText code=new EditText(this);code.setSingleLine(true);code.setHint("安全码（8 位）");code.setText(api.code());add(box,code);add(box,button("固件升级",this::chooseFirmware));add(box,button("打开 Wi-Fi 设置",()->startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS))));add(box,button("地图来源与许可",()->new AlertDialog.Builder(this).setTitle("地图").setMessage("街道底图：OpenStreetMap\n离线道路和地名：深圳及周边区域\n© OpenStreetMap contributors · ODbL\n飞机坐标：设备实际 ADS-B 接收，WGS84\n联网地图可能使用移动数据；无网时显示已缓存瓦片和离线区域底图。").setPositiveButton("查看许可",(d,w)->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://www.openstreetmap.org/copyright")))).setNegativeButton("关闭",null).show()));
-        new AlertDialog.Builder(this).setTitle("连接设备").setView(box).setNegativeButton("取消",null).setPositiveButton("连接",(d,w)->{try{String value=DeviceApi.validateAddress(address.getText().toString());String key=DeviceApi.normalizeCode(code.getText().toString());session++;connected=false;polling=false;commandPending=false;modemModes=new JSONArray();boot="";cursor="0";received.reset();spectrum.stale();map.stale();getPreferences(0).edit().putString("device",value).putString("code",key).apply();worker.execute(()->{api.setAddress(value);api.setCode(key);});main.removeCallbacks(poll);main.post(poll);enableControls();}catch(Exception e){error(e);}}).show();}
+    private void connectionDialog(){LinearLayout box=column();box.setPadding(dp(20),dp(10),dp(20),0);
+        add(box,text("首次使用：打开手机热点（2.4 GHz），填写热点名称和密码后点“蓝牙联网”，再输入设备屏幕显示的配对码。设备会记住热点，以后自动连接。",14,TEXT));
+        EditText ssid=new EditText(this);ssid.setSingleLine(true);ssid.setHint("热点或路由器名称");ssid.setText(getPreferences(0).getString("ssid",""));add(box,ssid);
+        EditText password=new EditText(this);password.setSingleLine(true);password.setHint("密码（只发给设备，不在手机保存）");password.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);add(box,password);
+        final AlertDialog[] dialog=new AlertDialog[1];
+        add(box,button("蓝牙联网",()->{try{String name=ssid.getText().toString(),key=password.getText().toString();if(!name.isEmpty())ProvisionProtocol.network(name,key);getPreferences(0).edit().putString("ssid",name).apply();dialog[0].dismiss();findDevice(name,key);}catch(IllegalArgumentException e){ssid.setError(e.getMessage());}}));
+        add(box,text("也可以手动填写设备屏幕上的地址和安全码：",14,MUTED));
+        EditText address=new EditText(this);address.setSingleLine(true);address.setHint("设备 IP 地址");address.setText(api.address().replace("http://",""));add(box,address);EditText code=new EditText(this);code.setSingleLine(true);code.setHint("安全码（8 位）");code.setText(api.code());add(box,code);add(box,button("固件升级",this::chooseFirmware));add(box,button("打开热点 / Wi-Fi 设置",()->startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS))));add(box,button("地图来源与许可",()->new AlertDialog.Builder(this).setTitle("地图").setMessage("街道地图：OpenStreetMap，联网加载\n© OpenStreetMap contributors · ODbL\n飞机坐标：设备实际 ADS-B 接收，WGS84\n联网地图可能使用移动数据；无网时只显示已缓存瓦片。").setPositiveButton("查看许可",(d,w)->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://www.openstreetmap.org/copyright")))).setNegativeButton("关闭",null).show()));
+        ScrollView scroll=new ScrollView(this);scroll.addView(box);
+        dialog[0]=new AlertDialog.Builder(this).setTitle("连接设备").setView(scroll).setNegativeButton("取消",null).setPositiveButton("连接",(d,w)->{try{connectTo(DeviceApi.validateAddress(address.getText().toString()),DeviceApi.normalizeCode(code.getText().toString()));}catch(Exception e){error(e);}}).show();}
+    private void connectTo(String value,String key){session++;connected=false;polling=false;commandPending=false;modemModes=new JSONArray();boot="";cursor="0";received.reset();spectrum.stale();map.stale();getPreferences(0).edit().putString("device",value).putString("code",key).apply();worker.execute(()->{api.setAddress(value);api.setCode(key);});main.removeCallbacks(poll);main.post(poll);enableControls();}
+    private String[] bluetoothPermissions(){return Build.VERSION.SDK_INT>=31?new String[]{android.Manifest.permission.BLUETOOTH_SCAN,android.Manifest.permission.BLUETOOTH_CONNECT}:new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION};}
+    private boolean bluetoothAllowed(){for(String p:bluetoothPermissions())if(checkSelfPermission(p)!=android.content.pm.PackageManager.PERMISSION_GRANTED)return false;return true;}
+    /** Sends a network to the device (or, with an empty name, only asks for its address) over Bluetooth. */
+    private void findDevice(String ssid,String password){
+        if(!bluetoothAllowed()){pendingSsid=ssid;pendingPassword=password;requestPermissions(bluetoothPermissions(),BLUETOOTH_REQUEST);return;}
+        if(provisioner!=null)provisioner.cancel();
+        provisioner=new BleProvisioner(this,ssid,password,new BleProvisioner.Listener(){
+            public void progress(String message){notice.setText(message);}
+            public void failed(String message){provisioner=null;notice.setText(message);}
+            public void done(String ip,String code){provisioner=null;getPreferences(0).edit().putBoolean("bluetooth",true).apply();
+                try{notice.setText("设备已联网："+ip);connectTo(DeviceApi.validateAddress(ip),DeviceApi.normalizeCode(code));}catch(Exception e){error(e);}}
+        });
+        provisioner.start();
+    }
+    /** A hotspot hands out a new address after a restart: ask once per resume. */
+    private void rediscover(){
+        if(rediscovered||simulation||provisioner!=null||!getPreferences(0).getBoolean("bluetooth",false)||!bluetoothAllowed())return;
+        rediscovered=true;findDevice("","");
+    }
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(request,permissions,results);
+        if(request!=BLUETOOTH_REQUEST)return;
+        String ssid=pendingSsid,password=pendingPassword;pendingPassword="";
+        if(bluetoothAllowed())findDevice(ssid,password);else notice.setText("没有蓝牙权限；请改为手动填写设备地址和安全码");
+    }
     private void chooseFirmware(){
         if(!connected||commandPending){notice.setText("请先连接设备，再升级固件");return;}
         Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("*/*");startActivityForResult(intent,11);
@@ -267,7 +306,7 @@ public final class MainActivity extends Activity {
     }
     private static String friendly(Exception e){if(e instanceof java.net.SocketTimeoutException)return "连接超时";return e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();}
     private void error(Exception e){notice.setText(friendly(e));}
-    @Override protected void onResume(){super.onResume();active=true;syncPhoneAudio();main.removeCallbacks(poll);main.post(poll);}
+    @Override protected void onResume(){super.onResume();active=true;rediscovered=false;syncPhoneAudio();main.removeCallbacks(poll);main.post(poll);}
     @Override protected void onPause(){active=false;if(phonePlayer!=null)phonePlayer.stop();main.removeCallbacks(poll);super.onPause();}
-    @Override protected void onDestroy(){active=false;if(phonePlayer!=null)phonePlayer.stop();session++;main.removeCallbacksAndMessages(null);worker.shutdownNow();map.close();super.onDestroy();}
+    @Override protected void onDestroy(){active=false;if(provisioner!=null)provisioner.cancel();if(phonePlayer!=null)phonePlayer.stop();session++;main.removeCallbacksAndMessages(null);worker.shutdownNow();map.close();super.onDestroy();}
 }

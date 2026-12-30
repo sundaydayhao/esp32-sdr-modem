@@ -43,9 +43,7 @@
 
 ### ADS-B 地图
 
-拖动、缩放、点选飞机定位。离线街道数据覆盖深圳核心及周边（22.40–22.85°N、113.75–114.45°E），区域外只有世界海岸线。街道数据 © OpenStreetMap contributors（[ODbL](https://opendatacommons.org/licenses/odbl/1-0/)）。没有收到数据时不显示任何飞机。
-
-![ADS-B 地图](screenshots/lcd-native-map-detail.png)
+拖动、缩放、点选飞机定位。地图瓦片联网加载，设备需先[联网](NETWORKING.md)；未联网时只显示网格和飞机位置。地图数据 © OpenStreetMap contributors（[ODbL](https://opendatacommons.org/licenses/odbl/1-0/)）。没有收到数据时不显示任何飞机。
 
 ### Sub-GHz 频段预设
 
@@ -71,7 +69,7 @@
 
 ## 手机
 
-连接设备热点后用 [Android App](ANDROID.md)。热点名称、密码和安全码在屏幕底部提示行点按查看，见 [安全与升级](SECURITY_OTA.md)。
+按 [联网](NETWORKING.md) 让设备加入手机热点后用 [Android App](ANDROID.md)。屏幕底部提示行点按打开网络面板，显示 IP、蓝牙名称和安全码。
 
 ## 串口命令
 
@@ -97,6 +95,7 @@ USB Serial/JTAG，一行一条，可带 `@` 前缀。
 | `SDR IQDUMP` | 二进制导出当前录制文件（供脚本使用） |
 | `SDR USBRESET` | 重新枚举接收棒 |
 | `SDR PAIR` / `SDR PAIR RESET` | 查看 / 重置配对凭据 |
+| `SDR WIFI` / `SDR WIFI <名称> <密码>` / `SDR WIFI OFF` | 查看 / 设置 / 忘记网络 |
 
 ### 数字通信
 

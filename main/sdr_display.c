@@ -1,6 +1,9 @@
 #include "sdr_display.h"
+#include "ble_provision.h"
 #include "device_auth.h"
 #include "esp_heap_caps.h"
+#include "map_tiles.h"
+#include "net_uplink.h"
 #include "sdr_map.h"
 #include "sdr_presets.h"
 #include "sdr_service.h"
@@ -25,21 +28,6 @@ static lv_obj_t *axis_values[3], *axis_ticks[3];
 static lv_obj_t *freq_box, *scan_controls, *apply_button, *settings_button;
 static lv_obj_t *work_progress, *scan_peak_button;
 static lv_obj_t *sub_band_info;
-static lv_obj_t *pairing;
-/* Hidden until tapped, so the credentials are not on show all the time. */
-static void toggle_pairing(lv_event_t *e)
-{
-    static bool shown;
-    device_auth_info_t auth;
-    (void)e;
-    shown = !shown;
-    if (!shown)
-        ui_label_set_text(pairing, ui_tr("Tap to view phone connection settings"));
-    else if (device_auth_get(&auth))
-        ui_label_set_text_fmt(pairing, ui_tr("Wi-Fi %s    WPA2 %s    Access code %s"), auth.ssid, auth.password, auth.code);
-    else
-        ui_label_set_text(pairing, ui_tr("Wi-Fi is not ready"));
-}
 static lv_obj_t *replay_controls,*sd_files,*sd_mode,*sd_hint;
 static bool replay_page;
 static uint32_t sd_catalog=UINT32_MAX;
@@ -48,13 +36,15 @@ static int signal_floor_q8 = -1;
 static lv_obj_t *map_canvas, *map_hint, *map_caption, *aircraft_list, *map_empty, *list_empty;
 static lv_obj_t *map_buttons[3], *aircraft_rows[ADSB_MAX_AIRCRAFT], *aircraft_names[ADSB_MAX_AIRCRAFT];
 static lv_obj_t *aircraft_details[ADSB_MAX_AIRCRAFT], *aircraft_pins[ADSB_MAX_AIRCRAFT];
-static lv_obj_t *place_labels[18],*map_scale;
+static lv_obj_t *map_scale, *network_button;
+static lv_obj_t *network_panel, *network_ssid, *network_password, *network_state, *network_keys;
+static lv_obj_t *network_info, *passkey_box;
 static lv_chart_series_t *wave_series;
 static uint16_t *pixels, *map_pixels;
 static adsb_aircraft_t *aircraft_snapshot;
 static size_t aircraft_count;
 static char selected_icao[7];
-static sdr_map_view_t map_view = {22.60, 114.05, 1.0};
+static sdr_map_view_t map_view = {22.60, 114.05, 11};
 static bool map_auto = true, map_dirty = true, dirty, filling;
 static int width, height, cw, ch, app;
 static uint32_t sequence, generation, map_tick;
@@ -513,7 +503,7 @@ static void map_action(lv_event_t *e)
     else
     {
         map_auto = false;
-        sdr_map_zoom(&map_view, n == 1 ? .5 : 2);
+        sdr_map_zoom(&map_view, n == 1 ? 1 : -1);
     }
     map_dirty = true;
 }
@@ -528,7 +518,7 @@ static void aircraft_select(lv_event_t *e)
     {
         map_view.latitude = a->latitude;
         map_view.longitude = a->longitude;
-        map_view.span = .15;
+        map_view.zoom = 13;
         map_auto = false;
     }
     map_dirty = true;
@@ -544,17 +534,132 @@ static void map_pan(lv_event_t *e)
     lv_indev_get_vect(d, &delta);
     if (!delta.x && !delta.y)
         return;
-    map_view.longitude -= delta.x * map_view.span / cw;
-    map_view.latitude += delta.y * map_view.span / cw;
-    sdr_map_zoom(&map_view, 1);
+    sdr_map_pan(&map_view, -delta.x, -delta.y);
     map_auto = false;
     map_dirty = true;
+}
+static void network_close(void)
+{
+    if (!network_panel) return;
+    lv_keyboard_set_textarea(network_keys, NULL);
+    lv_obj_add_flag(network_keys, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(network_panel, LV_OBJ_FLAG_HIDDEN);
+}
+static void network_status(void)
+{
+    net_uplink_status_t net;
+    net_uplink_get_status(&net);
+    if (net.connected)
+        ui_label_set_text_fmt(network_state, ui_tr("Connected to %s / %s"), net.ssid, net.ip);
+    else if (net.ssid[0])
+        ui_label_set_text_fmt(network_state, ui_tr("Connecting to %s..."), net.ssid);
+    else
+        ui_label_set_text(network_state, ui_tr("No network saved"));
+    device_auth_info_t auth;
+    if (device_auth_get(&auth))
+        ui_label_set_text_fmt(network_info, ui_tr("Bluetooth name %s    Access code %s"), auth.name, auth.code);
+    else
+        ui_label_set_text(network_info, ui_tr("Wi-Fi is not ready"));
+}
+/* Keeps the open panel current and shows the Bluetooth passkey over any page. */
+static void network_refresh(lv_timer_t *timer)
+{
+    (void)timer;
+    static int shown = -1;
+    const int key = ble_provision_passkey();
+    if (key != shown) {
+        shown = key;
+        if (key >= 0) {
+            ui_label_set_text_fmt(lv_obj_get_child(passkey_box, 0), ui_tr("Bluetooth pairing code %06d"), key);
+            lv_obj_remove_flag(passkey_box, LV_OBJ_FLAG_HIDDEN);
+        } else
+            lv_obj_add_flag(passkey_box, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (!lv_obj_has_flag(network_panel, LV_OBJ_FLAG_HIDDEN))
+        network_status();
+}
+static void network_type(lv_event_t *e)
+{
+    lv_keyboard_set_textarea(network_keys, lv_event_get_target(e));
+}
+static void network_open(lv_event_t *e)
+{
+    (void)e;
+    net_uplink_status_t net;
+    net_uplink_get_status(&net);
+    keyboard_close();
+    lv_textarea_set_text(network_ssid, net.ssid);
+    lv_textarea_set_text(network_password, ""); /* never read back */
+    lv_keyboard_set_textarea(network_keys, network_ssid);
+    network_status();
+    lv_obj_remove_flag(network_panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(network_keys, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(network_panel);
+    lv_obj_move_foreground(network_keys);
+}
+static void network_action(lv_event_t *e)
+{
+    const unsigned n = (unsigned)(uintptr_t)lv_event_get_user_data(e);
+    if (n == 2) { network_close(); return; }
+    const char *ssid = n == 0 ? lv_textarea_get_text(network_ssid) : "";
+    if (n == 0 && !ssid[0])
+        ui_label_set_text(network_state, ui_tr("Enter the network name"));
+    else if (net_uplink_set(ssid, n == 0 ? lv_textarea_get_text(network_password) : "") != ESP_OK)
+        ui_label_set_text(network_state, ui_tr("Password must be empty or 8 to 63 characters"));
+    else if (n == 0)
+        network_close();
+    else {
+        lv_textarea_set_text(network_ssid, "");
+        lv_textarea_set_text(network_password, "");
+        ui_label_set_text(network_state, ui_tr("No network saved"));
+    }
+}
+static lv_obj_t *network_field(const char *title, int left, uint32_t limit)
+{
+    small(network_panel, title, left, 58, 300);
+    lv_obj_t *field = lv_textarea_create(network_panel);
+    lv_obj_set_pos(field, x(left), y(82));
+    lv_obj_set_width(field, x(440));
+    lv_textarea_set_one_line(field, true);
+    lv_textarea_set_max_length(field, limit);
+    lv_obj_set_style_text_font(field, &ui_font_18, 0);
+    lv_obj_add_event_cb(field, network_type, LV_EVENT_CLICKED, NULL);
+    return field;
+}
+static void create_network_panel(void)
+{
+    network_panel = card(20, 84, 984, 222);
+    label(network_panel, ui_tr("Network"), 24, 16, 300);
+    network_state = small(network_panel, "", 340, 20, 610);
+    network_ssid = network_field(ui_tr("Wi-Fi name (router or phone hotspot)"), 24, 32);
+    network_password = network_field(ui_tr("Wi-Fi password"), 496, 63);
+    lv_textarea_set_password_mode(network_password, true);
+    button(network_panel, ui_tr("Connect"), 24, 146, 200, true, network_action, (void *)0);
+    button(network_panel, ui_tr("Forget network"), 248, 146, 200, false, network_action, (void *)1);
+    button(network_panel, ui_tr("Close"), 832, 146, 104, false, network_action, (void *)2);
+    network_info = small(network_panel, "", 24, 192, 930);
+    network_keys = lv_keyboard_create(screen);
+    lv_obj_set_style_align(network_keys, LV_ALIGN_TOP_LEFT, 0);
+    lv_obj_set_pos(network_keys, x(20), y(314));
+    lv_obj_set_size(network_keys, x(984), y(272));
+    lv_obj_set_style_text_font(network_keys, &ui_font_18, LV_PART_ITEMS);
+    network_close();
+    passkey_box = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(passkey_box, x(520), y(96));
+    lv_obj_align(passkey_box, LV_ALIGN_TOP_MID, 0, y(8));
+    lv_obj_remove_flag(passkey_box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *text = lv_label_create(passkey_box);
+    lv_obj_set_style_text_font(text, &ui_font_26, 0);
+    lv_obj_center(text);
+    lv_obj_add_flag(passkey_box, LV_OBJ_FLAG_HIDDEN);
+    lv_timer_create(network_refresh, 500, NULL);
 }
 static void layout(void)
 {
     if (!canvas || !aircraft_list)
         return;
     keyboard_close();
+    network_close();
     bool adsb = app == 1, sub = app == 2, iq=app==3;
     bool playback=iq&&replay_page;
     bool scanning=iq && !playback && lv_dropdown_get_selected(mode)==SDR_SCANNER;
@@ -592,6 +697,7 @@ static void layout(void)
     lv_obj_set_flag(aircraft_list, LV_OBJ_FLAG_HIDDEN, !adsb);
     for (unsigned n = 0; n < 3; n++)
         lv_obj_set_flag(map_buttons[n], LV_OBJ_FLAG_HIDDEN, !adsb);
+    lv_obj_set_flag(network_button, LV_OBJ_FLAG_HIDDEN, !adsb);
     lv_obj_set_flag(details_box, LV_OBJ_FLAG_HIDDEN, adsb);
     lv_obj_set_flag(details_title, LV_OBJ_FLAG_HIDDEN, adsb);
     lv_obj_set_flag(record_button, LV_OBJ_FLAG_HIDDEN, !iq);
@@ -706,11 +812,11 @@ void sdr_display_init(lv_display_t *display)
     lv_obj_set_style_bg_color(work_progress,lv_color_hex(UI_EDGE),LV_PART_MAIN);
     lv_obj_set_style_bg_color(work_progress,lv_color_hex(UI_ACCENT),LV_PART_INDICATOR);
     scan_peak_button=button(screen,ui_tr("Inspect strongest"),776,390,212,false,inspect_peak,NULL);
-    status = label(screen, ui_tr("USB receiver not connected"), 20, 553, 984);
+    status = label(screen, ui_tr("USB receiver not connected"), 20, 553, 600);
     metrics = small(screen, "", 20, 581, 984);
     /* Action failures temporarily use the existing footer; normal operation
      * has no extra heading or success-message row. */
-    error_label = small(screen, "", 20, 553, 984);
+    error_label = small(screen, "", 20, 553, 600);
     lv_obj_set_style_text_color(error_label, lv_color_hex(0xF6B36B), 0);
     lv_obj_add_flag(error_label, LV_OBJ_FLAG_HIDDEN);
     map_pixels = heap_caps_aligned_alloc(LV_DRAW_BUF_ALIGN, LV_CANVAS_BUF_SIZE(cw, ch, 16, LV_DRAW_BUF_STRIDE_ALIGN),
@@ -724,20 +830,22 @@ void sdr_display_init(lv_display_t *display)
     lv_obj_add_flag(map_canvas, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(map_canvas, map_pan, LV_EVENT_PRESSING, NULL);
     map_caption = label(screen, ui_tr("Aircraft map"), 276, 101, 452);
-    for(unsigned n=0;n<18;++n){place_labels[n]=small(map_canvas,"",0,0,110);
-        lv_obj_set_style_text_color(place_labels[n],lv_color_hex(0xB7C9DC),0);}
     lv_obj_t *scale_line=lv_obj_create(map_canvas);lv_obj_remove_style_all(scale_line);
     lv_obj_set_pos(scale_line,8,ch-14);lv_obj_set_size(scale_line,80,2);
-    lv_obj_set_style_bg_opa(scale_line,LV_OPA_COVER,0);lv_obj_set_style_bg_color(scale_line,lv_color_hex(UI_TEXT),0);
+    lv_obj_set_style_bg_opa(scale_line,LV_OPA_COVER,0);lv_obj_set_style_bg_color(scale_line,lv_color_hex(0x000000),0);
     map_scale=small(map_canvas,"",100,315,344);
     lv_obj_set_style_bg_color(map_scale,lv_color_hex(UI_BG),0);
     lv_obj_set_style_bg_opa(map_scale,LV_OPA_80,0);
     map_empty = small(map_canvas, ui_tr("No aircraft positions yet\nWaiting for valid ADS-B coordinates"), 28, 8, 396);
     lv_obj_set_style_text_align(map_empty, LV_TEXT_ALIGN_CENTER, 0);
-    map_hint = small(screen, ui_tr("Offline regional map"), 276, 521, 452);
+    lv_obj_set_style_text_color(map_empty, lv_color_hex(UI_TEXT), 0);
+    lv_obj_set_style_bg_color(map_empty, lv_color_hex(UI_BG), 0);
+    lv_obj_set_style_bg_opa(map_empty, LV_OPA_80, 0);
+    map_hint = small(screen, "", 276, 521, 452);
     map_buttons[0] = button(screen, ui_tr("Fit aircraft"), 276, 477, 176, false, map_action, (void *)0);
     map_buttons[1] = button(screen, "+", 616, 477, 48, false, map_action, (void *)1);
     map_buttons[2] = button(screen, "-", 676, 477, 48, false, map_action, (void *)2);
+    network_button = button(screen, ui_tr("Network"), 464, 477, 140, false, network_open, NULL);
     aircraft_list = card(760, 84, 244, 456);
     lv_obj_add_flag(aircraft_list, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(aircraft_list, LV_DIR_VER);
@@ -755,7 +863,10 @@ void sdr_display_init(lv_display_t *display)
         aircraft_details[n] = small(row, "", 10, 32, 206);
         lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
         aircraft_pins[n] = small(map_canvas, "", 0, 0, 116);
+        lv_obj_set_width(aircraft_pins[n], LV_SIZE_CONTENT);
         lv_obj_set_style_text_color(aircraft_pins[n], lv_color_hex(UI_ACCENT), 0);
+        lv_obj_set_style_bg_color(aircraft_pins[n], lv_color_hex(UI_BG), 0);
+        lv_obj_set_style_bg_opa(aircraft_pins[n], LV_OPA_80, 0);
         lv_obj_add_flag(aircraft_pins[n], LV_OBJ_FLAG_HIDDEN);
     }
     advanced = card(238, 86, 548, 454);
@@ -791,6 +902,7 @@ void sdr_display_init(lv_display_t *display)
         lv_obj_add_event_cb(controls[n], changed, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_flag(advanced, LV_OBJ_FLAG_HIDDEN);
     create_frequency_keyboard();
+    create_network_panel();
     sdr_config_t initial = {.enabled = true,
                             .monitor = true,
                             .mode = SDR_WFM,
@@ -800,10 +912,10 @@ void sdr_display_init(lv_display_t *display)
                             .scan_stop_hz = 108000000,
                             .volume = 35};
     fill(&initial);
-    pairing = small(screen, ui_tr("Tap to view phone connection settings"), 36, 564, 950);
+    lv_obj_t *pairing = small(screen, ui_tr("Tap for network and phone connection"), 644, 555, 360);
     lv_obj_add_flag(pairing, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_ext_click_area(pairing, 14);
-    lv_obj_add_event_cb(pairing, toggle_pairing, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(pairing, network_open, LV_EVENT_CLICKED, NULL);
     sdr_display_open();
 }
 const char *sdr_display_modem_hint(void)
@@ -841,21 +953,13 @@ static void render_aircraft(void)
     map_dirty = false;
     aircraft_count = sdr_service_get_aircraft(aircraft_snapshot, ADSB_MAX_AIRCRAFT);
     if (map_auto)
-        sdr_map_fit(&map_view, aircraft_snapshot, aircraft_count);
-    sdr_map_draw(map_pixels, cw, ch, &map_view);
-    size_t places_count;const sdr_map_place_t *places=sdr_map_places(&places_count);unsigned shown=0;
-    int placed_x[18],placed_y[18];
-    for(size_t n=0;n<places_count&&shown<18;++n){
-        if((map_view.span>.6&&places[n].rank>0)||(map_view.span>.15&&places[n].rank>1))continue;
-        int px,py;if(!sdr_map_project(&map_view,cw,ch,places[n].latitude,places[n].longitude,&px,&py)||px<4||py<6||px>cw-90||py>ch-40)continue;
-        bool overlaps=false;for(unsigned k=0;k<shown;++k)if(abs(px-placed_x[k])<100&&abs(py-placed_y[k])<21)overlaps=true;
-        if(overlaps)continue;
-        lv_obj_t *l=place_labels[shown];ui_label_set_text(l,places[n].name);lv_obj_set_pos(l,px,py);
-        lv_obj_remove_flag(l,LV_OBJ_FLAG_HIDDEN);placed_x[shown]=px;placed_y[shown++]=py;
-    }
-    for(unsigned n=shown;n<18;++n)lv_obj_add_flag(place_labels[n],LV_OBJ_FLAG_HIDDEN);
-    double meters=sdr_map_meters_per_pixel(&map_view,cw)*80;
-    ui_label_set_text_fmt(map_scale,meters>=1000?"%.1f km  © OpenStreetMap contributors":"%.0f m  © OpenStreetMap contributors",meters>=1000?meters/1000:meters);
+        sdr_map_fit(&map_view, cw, ch, aircraft_snapshot, aircraft_count);
+    const map_tiles_state_t tiles = map_tiles_draw(map_pixels, cw, ch, &map_view);
+    if (!lv_obj_has_flag(network_panel, LV_OBJ_FLAG_HIDDEN))
+        network_status();
+    double meters = sdr_map_meters_per_pixel(&map_view) * 80;
+    ui_label_set_text_fmt(map_scale, meters >= 1000 ? "%.1f km  %s" : "%.0f m  %s",
+                          meters >= 1000 ? meters / 1000 : meters, map_tiles_attribution());
     lv_obj_invalidate(map_canvas);
     unsigned positioned = 0;
     for (unsigned n = 0; n < ADSB_MAX_AIRCRAFT; n++)
@@ -872,11 +976,11 @@ static void render_aircraft(void)
         char altitude[24] = "-- ft";
         if (a->has_altitude)
             snprintf(altitude, sizeof(altitude), "%d ft", a->altitude_feet);
-        double km;const sdr_map_place_t *near=a->has_position?sdr_map_nearest(a->latitude,a->longitude,&km):NULL;
         char position[100];
-        if(near)snprintf(position,sizeof(position),ui_tr("Near %s / %.1f km"),near->name,km);
-        else if(a->has_position)snprintf(position,sizeof(position),"%.4f, %.4f",a->latitude,a->longitude);
-        else snprintf(position,sizeof(position),"%s",ui_tr("no fresh position"));
+        if (a->has_position)
+            snprintf(position, sizeof(position), "%.4f, %.4f", a->latitude, a->longitude);
+        else
+            snprintf(position, sizeof(position), "%s", ui_tr("no fresh position"));
         ui_label_set_text_fmt(aircraft_details[n], "%s\n%s", altitude,position);
         int px, py;
         if (a->has_position)
@@ -894,8 +998,10 @@ static void render_aircraft(void)
     lv_obj_set_flag(list_empty, LV_OBJ_FLAG_HIDDEN, aircraft_count != 0);
     lv_obj_set_flag(map_empty, LV_OBJ_FLAG_HIDDEN, positioned != 0);
     ui_label_set_text_fmt(map_caption, ui_tr("Aircraft map  /  %u positioned"), positioned);
-    ui_label_set_text_fmt(map_hint,ui_tr("Center %.4f, %.4f / %s"),map_view.latitude,map_view.longitude,
-        sdr_map_has_detail(&map_view)?ui_tr("Offline regional map"):ui_tr("Regional detail unavailable"));
+    static const char *const map_states[] = {"Online map", "Loading map...", "Map offline: tap Network",
+                                             "Map server unreachable"};
+    ui_label_set_text_fmt(map_hint, ui_tr("Center %.4f, %.4f / %s"), map_view.latitude, map_view.longitude,
+                          ui_tr(map_states[tiles]));
     ui_label_set_text_fmt(metrics, ui_tr("1090 MHz / 2 MS/s    %llu valid messages    %u aircraft    Drag map to pan"),
                           (unsigned long long)snapshot.adsb_messages, (unsigned)aircraft_count);
 }

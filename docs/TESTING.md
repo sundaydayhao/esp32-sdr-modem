@@ -17,7 +17,7 @@ python tests/run.py --clean          # 重新构建
 ```text
 tests/
   run.py          入口
-  unit/           单模块：ADS-B、OOK、RsID、历史缓存、SDR 配置/地图/录制/扫描、频谱、解调、音频流、Viterbi、语音包
+  unit/           单模块：ADS-B、OOK、RsID、历史缓存、SDR 配置/地图/录制/扫描、蓝牙配网报文、频谱、解调、音频流、Viterbi、语音包
   integration/    跨模块链路：PSK 回环与速率、SDR→PSK、图像、语音
   ui/             无头运行生产 LVGL 界面，做交互断言并导出截图到 build/tests/lcd
   support/        合成信号、测试夹具、ESP-IDF 桩

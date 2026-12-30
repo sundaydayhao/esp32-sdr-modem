@@ -14,6 +14,10 @@ idf_component_register(
         "ui_i18n.c" "ui_font_14.c" "ui_font_18.c" "ui_font_26.c"
         "sdr_presets.c"
         "sdr_map.c"
+        "map_tiles.c"
+        "net_uplink.c"
+        "ble_provision.c"
+        "provision_codec.c"
         "psk_codec.c"
         "rx_modem.c"
         "psk_modes.c"
@@ -22,7 +26,6 @@ idf_component_register(
         "spectrum.c"
         "transport.c"
         "rx_history.c"
-        "wifi_ap.c"
         "web_server.c"
         "modem_web.c"
         "http_util.c"
@@ -53,5 +56,5 @@ idf_component_register(
         "sdr_web.c"
         "sdr_serial.c"
     INCLUDE_DIRS "."
-    REQUIRES codec2 espressif__esp-dsp esp_timer esp_driver_gpio esp_driver_i2s esp_driver_usb_serial_jtag esp32_p4_function_ev_board esp_codec_dev lvgl psk_rtty esp_wifi esp_netif esp_event esp_http_server nvs_flash app_update esp_app_format bootloader_support json usb fatfs esp_driver_sdmmc sdmmc
+    REQUIRES codec2 espressif__esp-dsp espressif__libpng esp_http_client esp-tls mbedtls esp_timer esp_driver_gpio esp_driver_i2s esp_driver_usb_serial_jtag esp32_p4_function_ev_board esp_codec_dev lvgl psk_rtty esp_wifi esp_netif bt espressif__esp_hosted esp_event esp_http_server nvs_flash app_update esp_app_format bootloader_support json usb fatfs esp_driver_sdmmc sdmmc
 )

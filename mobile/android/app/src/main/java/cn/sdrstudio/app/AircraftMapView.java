@@ -23,25 +23,17 @@ final class AircraftMapView extends View {
     private final GestureDetector gestures;
     private final ScaleGestureDetector pinch;
     private final ConnectivityManager connectivity;
-    private JSONArray aircraft=new JSONArray(),paths=new JSONArray(),places=new JSONArray();
+    private JSONArray aircraft=new JSONArray();
     private double latitude=22.60,longitude=114.05;
     private int zoom=12;
     private boolean fresh=false,follow=true,closed=false;
     private String selected="",template="https://tile.openstreetmap.org/{z}/{x}/{y}.png";
     private Selection listener;
-    private volatile String mapStatus="离线区域底图";
+    private volatile String mapStatus="地图加载中…";
     AircraftMapView(Context context) {
         super(context);setContentDescription("ADS-B 飞机地图，可拖动或双指缩放");
         connectivity=(ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
         cache=new File(context.getCacheDir(),"map-tiles");cache.mkdirs();
-        loader.execute(()->{
-            try(InputStream in=context.getAssets().open("sdr_map_region.json")){
-                ByteArrayOutputStream bytes=new ByteArrayOutputStream();byte[] buffer=new byte[8192];int count;
-                while((count=in.read(buffer))!=-1){if(bytes.size()+count>8*1024*1024)throw new IOException("离线地图超出上限");bytes.write(buffer,0,count);}
-                JSONObject region=new JSONObject(new String(bytes.toByteArray(),java.nio.charset.StandardCharsets.UTF_8));
-                post(()->{paths=region.optJSONArray("paths");places=region.optJSONArray("places");invalidate();});
-            }catch(Exception e){mapStatus="区域底图不可用";postInvalidate();}
-        });
         gestures=new GestureDetector(context,new GestureDetector.SimpleOnGestureListener(){
             public boolean onDown(MotionEvent e){return true;}
             public boolean onScroll(MotionEvent a,MotionEvent b,float dx,float dy){double size=256.0*(1<<zoom);longitude=MapProjection.wrap(longitude+dx/size*360);latitude=MapProjection.latitude(MapProjection.y(latitude)+dy/size);follow=false;invalidate();return true;}
@@ -77,22 +69,8 @@ final class AircraftMapView extends View {
         for(int i=0;i<aircraft.length();i++){JSONObject a=aircraft.optJSONObject(i);if(!valid(a))continue;double d=Math.hypot(x-px(a.optDouble("longitude")),y-py(a.optDouble("latitude")));if(d<distance){found=a;distance=d;}}
         if(found!=null){selected=found.optString("icao");if(listener!=null)listener.selected(found);invalidate();}
     }
-    private void offline(Canvas canvas){
-        if(paths==null)return;Path path=new Path();
-        for(int n=0;n<paths.length();n++){
-            JSONObject f=paths.optJSONObject(n);JSONArray points=f.optJSONArray("points");if(points==null)continue;int kind=f.optInt("kind");if(zoom<10&&kind>=4||zoom<12&&kind>=5)continue;
-            // Native region is small and bounded; skip feature boxes outside the viewport.
-            float minX=Float.MAX_VALUE,minY=Float.MAX_VALUE,maxX=-Float.MAX_VALUE,maxY=-Float.MAX_VALUE;path.reset();
-            for(int i=0;i<points.length();i++){JSONArray p=points.optJSONArray(i);float x=px(p.optDouble(0)/100000),y=py(p.optDouble(1)/100000);minX=Math.min(minX,x);maxX=Math.max(maxX,x);minY=Math.min(minY,y);maxY=Math.max(maxY,y);if(i==0)path.moveTo(x,y);else path.lineTo(x,y);}
-            if(maxX<0||maxY<0||minX>getWidth()||minY>getHeight())continue;
-            int[] colors={0xff558ba0,0xff305974,0xffd2dbe5,0xff9d8450,0xff586879,0xff354556};paint.setColor(colors[Math.min(kind,5)]);paint.setStrokeWidth(kind==2?3:kind==3?2:1);paint.setStyle(Paint.Style.STROKE);canvas.drawPath(path,paint);
-        }paint.setStyle(Paint.Style.FILL);
-        java.util.ArrayList<RectF> labels=new java.util.ArrayList<>();float density=getResources().getDisplayMetrics().density;
-        if(places!=null)for(int i=0;i<places.length();i++){JSONObject p=places.optJSONObject(i);if(zoom<11&&p.optInt("rank")>0||zoom<13&&p.optInt("rank")>1)continue;float x=px(p.optDouble("lon")),y=py(p.optDouble("lat"));if(x<5||x>getWidth()-40||y<20||y>getHeight()-42*density)continue;
-            paint.setTextSize(12*getResources().getDisplayMetrics().scaledDensity);String name=p.optString("name");RectF area=new RectF(x-4*density,y-15*density,x+paint.measureText(name)+8*density,y+6*density);boolean overlaps=false;for(RectF prior:labels)if(RectF.intersects(prior,area)){overlaps=true;break;}if(overlaps||area.right>getWidth())continue;labels.add(area);paint.setColor(0xffabbcd0);canvas.drawText(name,x,y,paint);}
-    }
     @Override protected void onDraw(Canvas canvas){
-        canvas.drawColor(0xff101e2a);offline(canvas);double size=256.0*(1<<zoom);double cx=MapProjection.x(longitude)*size,cy=MapProjection.y(latitude)*size;
+        canvas.drawColor(0xff101e2a);double size=256.0*(1<<zoom);double cx=MapProjection.x(longitude)*size,cy=MapProjection.y(latitude)*size;
         int left=(int)Math.floor((cx-getWidth()/2.0)/256),top=(int)Math.floor((cy-getHeight()/2.0)/256),right=(int)Math.floor((cx+getWidth()/2.0)/256),bottom=(int)Math.floor((cy+getHeight()/2.0)/256);
         int loaded=0,total=0;for(int ty=top;ty<=bottom;ty++)for(int tx=left;tx<=right;tx++){
             if(ty<0||ty>=(1<<zoom))continue;int xx=((tx%(1<<zoom))+(1<<zoom))%(1<<zoom);String key=Integer.toHexString(template.hashCode())+"_"+zoom+"_"+xx+"_"+ty;Bitmap tile=tiles.get(key);total++;
@@ -125,17 +103,17 @@ final class AircraftMapView extends View {
                 if(file.exists())bitmap=BitmapFactory.decodeFile(file.getPath());
                 if(bitmap!=null){tiles.put(key,bitmap);if(System.currentTimeMillis()-file.lastModified()<7L*86400000)return;}
                 Network internet=null;for(Network n:connectivity.getAllNetworks()){NetworkCapabilities c=connectivity.getNetworkCapabilities(n);if(c!=null&&c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)&&c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)){internet=n;break;}}
-                if(internet==null)throw new IOException("无互联网，显示离线区域底图");
+                if(internet==null)throw new IOException("无互联网，地图不可用");
                 HttpURLConnection connection=(HttpURLConnection)internet.openConnection(new URL(url));
                 connection.setConnectTimeout(3500);connection.setReadTimeout(5000);connection.setInstanceFollowRedirects(false);connection.setRequestProperty("User-Agent","SDRStudioAndroid/0.1 (cn.sdrstudio.app)");
                 try {
-                    if(connection.getResponseCode()!=200)throw new IOException("地图暂不可用，显示离线底图");
+                    if(connection.getResponseCode()!=200)throw new IOException("地图服务器暂不可用");
                     byte[] bytes;try(InputStream in=connection.getInputStream()){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] block=new byte[8192];int n;while((n=in.read(block))!=-1){if(out.size()+n>1024*1024)throw new IOException("地图瓦片过大");out.write(block,0,n);}bytes=out.toByteArray();}
                     Bitmap next=BitmapFactory.decodeByteArray(bytes,0,bytes.length);if(next==null)throw new IOException("地图格式无效");tiles.put(key,next);
                     File temp=new File(cache,key+".tmp");try(FileOutputStream out=new FileOutputStream(temp)){out.write(bytes);}if(!temp.renameTo(file))temp.delete();
                     trimCache();mapStatus="街道底图 / 部分载入";
                 }finally{connection.disconnect();}
-            }catch(Exception e){failed.put(key,System.currentTimeMillis()+60000);mapStatus="离线区域底图";}
+            }catch(Exception e){failed.put(key,System.currentTimeMillis()+60000);mapStatus=e instanceof IOException&&e.getMessage()!=null&&e.getMessage().startsWith("无互联网")?"无互联网，地图不可用":"地图服务器暂不可用";}
             finally{pending.remove(key);postInvalidate();}
         });
     }

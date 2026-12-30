@@ -7,19 +7,19 @@
 #include "freertos/task.h"
 #include "http_util.h"
 #include "modem_web.h"
+#include "net_uplink.h"
 #include "ota_update.h"
 #include "sdr_audio_wifi.h"
 #include "sdr_web.h"
-#include "wifi_ap.h"
 
 static const char *TAG = "device-api";
 
 static void web_task(void *arg)
 {
     (void)arg;
-    esp_err_t err = wifi_ap_start();
+    esp_err_t err = net_uplink_start();
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "AP startup failed: %s; check C6 ESP-Hosted firmware/SDIO. RX continues.", esp_err_to_name(err));
+        ESP_LOGE(TAG, "Network startup failed: %s; check C6 ESP-Hosted firmware/SDIO. RX continues.", esp_err_to_name(err));
         ota_update_confirm(false);
         vTaskDeleteWithCaps(NULL);
         return;
@@ -45,7 +45,7 @@ static void web_task(void *arg)
         if (server) httpd_stop(server);
         ESP_LOGE(TAG, "HTTP startup failed: %s", esp_err_to_name(err));
     } else {
-        ESP_LOGI(TAG, "AP ready; Android device API at 192.168.4.1 (credentials on screen or 'SDR PAIR')");
+        ESP_LOGI(TAG, "Android device API ready on port 80 (address and access code on screen or 'SDR PAIR')");
         esp_err_t audio=sdr_audio_wifi_start();
         if(audio!=ESP_OK){ESP_LOGE(TAG,"Wi-Fi audio startup failed: %s",esp_err_to_name(audio));healthy=false;}
     }
@@ -60,7 +60,7 @@ esp_err_t web_server_start(void)
     http_boot_id_init();
     /* P4 SPM satisfies INTERNAL but IDF 5.5's flash cache guard rejects an
      * SPM stack. NVS initialization must run from DRAM (DMA-capable SRAM). */
-    return xTaskCreatePinnedToCoreWithCaps(web_task, "rx_ap_start", 6144, NULL, 3, NULL, 1,
+    return xTaskCreatePinnedToCoreWithCaps(web_task, "rx_net_start", 6144, NULL, 3, NULL, 1,
                                          MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA) == pdPASS ?
         ESP_OK : ESP_ERR_NO_MEM;
 }

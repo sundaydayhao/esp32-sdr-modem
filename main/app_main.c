@@ -6,6 +6,7 @@
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "map_tiles.h"
 #include "modem_session.h"
 #include "modem_tx.h"
 #include "modem_ui.h"
@@ -38,6 +39,8 @@ void app_main(void)
     ESP_ERROR_CHECK(modem_tx_start());
     ESP_ERROR_CHECK(modem_ui_start());
     ESP_ERROR_CHECK(web_server_start());
+    /* Without it the map shows aircraft on a blank grid. */
+    if (map_tiles_start() != ESP_OK) ESP_LOGW(TAG, "Map downloads unavailable");
     ESP_LOGI(TAG, "ESP32-P4 SDR modem started: RTL-SDR USB Host + Codec2/PSK");
 
     ESP_LOGI(TAG, "Startup heap: internal=%u DMA=%u largest_DMA=%u PSRAM=%u",

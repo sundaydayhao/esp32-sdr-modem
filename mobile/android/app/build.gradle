@@ -18,7 +18,7 @@ android {
 }
 tasks.register('syncDeviceAssets', Copy) {
     from '../../../main'
-    include 'sdr_map_region.json', 'ui_zh.json'
+    include 'ui_zh.json'
     into layout.buildDirectory.dir('generated/deviceAssets')
 }
 tasks.named('preBuild').configure { dependsOn 'syncDeviceAssets' }

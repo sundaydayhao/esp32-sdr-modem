@@ -40,7 +40,7 @@ static esp_err_t load_or_create(nvs_handle_t nvs, const char *key, char *out, si
     return nvs_set_str(nvs, key, out);
 }
 
-esp_err_t device_auth_init(const char *ssid_prefix)
+esp_err_t device_auth_init(const char *name_prefix)
 {
     nvs_handle_t nvs;
     esp_err_t err = nvs_open(NAMESPACE, NVS_READWRITE, &nvs);
@@ -49,13 +49,12 @@ esp_err_t device_auth_init(const char *ssid_prefix)
     /* The P4 has no radio of its own to seed the RNG. */
     bootloader_random_enable();
     err = load_or_create(nvs, "id", id, 4);
-    if (err == ESP_OK) err = load_or_create(nvs, "ap_pass", s_info.password, DEVICE_AUTH_PASSWORD_LEN);
     if (err == ESP_OK) err = load_or_create(nvs, "code", s_info.code, DEVICE_AUTH_CODE_LEN);
     bootloader_random_disable();
     if (err == ESP_OK) err = nvs_commit(nvs);
     nvs_close(nvs);
     if (err != ESP_OK) return err;
-    snprintf(s_info.ssid, sizeof(s_info.ssid), "%.27s-%s", ssid_prefix, id);
+    snprintf(s_info.name, sizeof(s_info.name), "%.27s-%s", name_prefix, id);
     atomic_store(&s_ready, true);
     return ESP_OK;
 }
@@ -75,16 +74,24 @@ bool device_auth_code_ok(const char *code, size_t len)
     return diff == 0;
 }
 
+static esp_err_t erase(const char *space)
+{
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(space, NVS_READWRITE, &nvs);
+    if (err != ESP_OK) return err;
+    err = nvs_erase_all(nvs);
+    if (err == ESP_OK) err = nvs_commit(nvs);
+    nvs_close(nvs);
+    return err;
+}
+
 static void reset_task(void *arg)
 {
     (void)arg;
-    nvs_handle_t nvs;
-    esp_err_t err = nvs_open(NAMESPACE, NVS_READWRITE, &nvs);
-    if (err == ESP_OK) {
-        err = nvs_erase_all(nvs);
-        if (err == ESP_OK) err = nvs_commit(nvs);
-        nvs_close(nvs);
-    }
+    /* A reset hands the device over: forget paired phones and their network. */
+    esp_err_t err = erase("nimble_bond");
+    if (err == ESP_OK) err = erase("uplink");
+    if (err == ESP_OK) err = erase(NAMESPACE);
     if (err == ESP_OK) esp_restart();
     ESP_LOGE(TAG, "Credential reset failed: %s", esp_err_to_name(err));
     vTaskDeleteWithCaps(NULL);

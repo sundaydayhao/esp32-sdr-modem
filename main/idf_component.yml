@@ -1,5 +1,6 @@
 dependencies:
   espressif/esp-dsp: "^1.8.2"
+  espressif/libpng: "^1.6"
   espressif/esp32_p4_function_ev_board:
     version: "5.2.3"
   espressif/esp_wifi_remote:
