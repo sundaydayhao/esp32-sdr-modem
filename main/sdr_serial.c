@@ -110,7 +110,7 @@ bool sdr_serial_command(const char *command)
     sdr_service_get_status(s);
     sdr_config_t c = s->config;
     uint32_t volume, preset;
-    char error[256] = "SDR STATUS|PRESET <0..4>|FM/NFM/CW/DSB/SAM/DRM/IQ <Hz>|AIS|LBJ [Hz]|SCAN <Hz> <Hz>|CAPTURE|STOPCAP|IQDUMP|SDREFRESH|FILES|PLAY <index> <mode>|STOPPLAY|ADSB|OFF|ON|VOL <0..100>|GAIN <0..496, 0=auto>|PPM <-200..200>|AIRCRAFT|USBRESET|PAIR [RESET]|WIFI [<ssid> [password] | OFF]";
+    char error[384] = "SDR STATUS|PRESET <0..4>|FM/NFM/CW/DSB/SAM/DRM/IQ <Hz>|AIS|LBJ [Hz]|SCAN <Hz> <Hz>|CAPTURE|STOPCAP|IQDUMP|SDREFRESH|FILES|PLAY <index> <mode>|STOPPLAY|ADSB|OFF|ON|VOL <0..100>|GAIN <0..496, 0=auto>|PPM <-200..200>|AIRCRAFT|USBRESET|PAIR [RESET]|WIFI [<ssid> [password] | OFF]";
     bool configure = false;
     if (!*arg || !strcasecmp(arg, "STATUS")) status(s);
     else if (!strcasecmp(arg, "INPUT LINE") || !strcasecmp(arg, "INPUT RTL")) {
