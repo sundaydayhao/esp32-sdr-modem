@@ -16,7 +16,9 @@ typedef struct {
     /* WFM channel filter ahead of the discriminator. */
     float chan_taps[SDR_WFM_TAPS], chan_i[2 * SDR_WFM_TAPS], chan_q[2 * SDR_WFM_TAPS];
     unsigned chan_pos;
-    bool agc; /* AM/USB/LSB audio AGC; on after init */
+    bool agc; /* audio AGC for every mode except FM; on after init */
+    /* CW: beat oscillator. DSB/SAM: carrier recovery loop. */
+    float osc_phase, osc_step;
     float agc_peak, agc_release;
     float previous_i, previous_q, dc_input, dc_output, deemphasis;
     bool have_i;

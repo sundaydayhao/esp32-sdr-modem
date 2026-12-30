@@ -4,10 +4,11 @@
 const char *sdr_mode_name(sdr_mode_t mode)
 {
     static const char *names[] = {"USB", "LSB", "AM", "WFM", "NFM", "Waterfall",
-                                 "ADS-B", "Scanner", "OOK pulses", "IQ Record"};
+                                 "ADS-B", "Scanner", "OOK pulses", "IQ Record",
+                                 "CW", "DSB", "SAM"};
     return (unsigned)mode < SDR_MODE_COUNT ? names[mode] : "Invalid";
 }
-bool sdr_mode_has_audio(sdr_mode_t mode) { return mode >= SDR_USB && mode <= SDR_NFM; }
+bool sdr_mode_has_audio(sdr_mode_t mode) { return (mode >= SDR_USB && mode <= SDR_NFM) || (mode >= SDR_CW && mode <= SDR_SAM); }
 uint32_t sdr_sample_rate(sdr_mode_t mode) { return mode == SDR_ADSB ? 2000000U : SDR_IQ_RATE; }
 
 bool sdr_hardware_frequency(const sdr_config_t *c, uint32_t rf, uint32_t *out)

@@ -236,6 +236,7 @@ static void request_tune(uint32_t rf)
 {
     uint32_t hardware;
     if (!sdr_hardware_frequency(&s_active, rf, &hardware)) return;
+    if (s_active.mode == SDR_CW) hardware -= SDR_CW_PITCH_HZ;
     rtlsdr_config_t radio = {.center_freq_hz = sdr_ppm_corrected(hardware, s_active.ppm),
         .sample_rate_hz = sdr_sample_rate(s_active.mode), .tuner_gain_tenths_db = s_active.gain_tenths_db,
         .baseband_init = true, .frontend = s_active.frontend, .generation = s_active_generation};

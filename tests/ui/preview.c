@@ -824,7 +824,8 @@ int main(void)
     assert(lv_dropdown_get_option_count(mode)==SDR_MODE_COUNT+1);
     for(unsigned m=0;m<SDR_MODE_COUNT;++m){
         select_option(mode,m);assert(lv_obj_has_flag(mode,LV_OBJ_FLAG_HIDDEN));
-        const bool choice=m==SDR_USB||m==SDR_LSB||m==SDR_RECORD;
+        const bool choice=m==SDR_USB||m==SDR_LSB||m==SDR_CW||m==SDR_DSB||
+            m==SDR_AM||m==SDR_SAM||m==SDR_RECORD;
         assert(lv_obj_has_flag(variant,LV_OBJ_FLAG_HIDDEN)!=choice);
         assert(!dirty);assert(mock_sdr.config.mode==m || m==SDR_OOK);
     }

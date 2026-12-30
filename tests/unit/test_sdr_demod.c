@@ -42,8 +42,29 @@ static void check_weak_signal(void)
     puts("PASS weak signal AGC and NFM adjacent-carrier rejection");
 }
 
+static void check_cw_and_coherent(void)
+{
+    /* CW: the dial carrier becomes a 700 Hz tone; DC and a neighbour 1 kHz
+     * away are filtered out. */
+    feed_tone(SDR_CW,1);double wanted=energy();
+    assert(tone_power(SDR_CW_PITCH_HZ)*2>wanted*.95);
+    feed_tone(SDR_CW,0);double dc=energy();
+    feed_tone(SDR_CW,-1);double image=energy();
+    printf("CW rejection: DC %.1f dB, image %.1f dB\n",10*log10(wanted/fmax(1,dc)),
+           10*log10(wanted/fmax(1,image)));
+    assert(wanted>dc*1000&&wanted>image*1000);
+    for(int mode=SDR_DSB;mode<=SDR_SAM;mode++){
+        feed_tone(mode,1);
+        double fundamental=tone_power(1000),total=energy();
+        printf("%s tone share %.2f\n",sdr_mode_name(mode),fundamental*2/total);
+        /* Locked: the audio is the 1 kHz tone, not a beat with the 150 Hz error. */
+        assert(fundamental*2>total*.95);
+    }
+    puts("PASS CW pitch and selectivity, DSB/SAM carrier recovery");
+}
 int main(void)
 {
+    check_cw_and_coherent();
     check_demod();
     check_weak_signal();
     return 0;

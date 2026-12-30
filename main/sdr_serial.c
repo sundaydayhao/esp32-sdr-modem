@@ -109,7 +109,7 @@ bool sdr_serial_command(const char *command)
     sdr_service_get_status(s);
     sdr_config_t c = s->config;
     uint32_t volume, preset;
-    char error[256] = "SDR STATUS|PRESET <0..4>|FM/NFM/IQ <Hz>|SCAN <Hz> <Hz>|CAPTURE|STOPCAP|IQDUMP|SDREFRESH|FILES|PLAY <index> <mode>|STOPPLAY|ADSB|OFF|ON|VOL <0..100>|GAIN <0..496, 0=auto>|PPM <-200..200>|AIRCRAFT|USBRESET|PAIR [RESET]|WIFI [<ssid> [password] | OFF]";
+    char error[256] = "SDR STATUS|PRESET <0..4>|FM/NFM/CW/DSB/SAM/IQ <Hz>|SCAN <Hz> <Hz>|CAPTURE|STOPCAP|IQDUMP|SDREFRESH|FILES|PLAY <index> <mode>|STOPPLAY|ADSB|OFF|ON|VOL <0..100>|GAIN <0..496, 0=auto>|PPM <-200..200>|AIRCRAFT|USBRESET|PAIR [RESET]|WIFI [<ssid> [password] | OFF]";
     bool configure = false;
     if (!*arg || !strcasecmp(arg, "STATUS")) status(s);
     else if (!strcasecmp(arg, "INPUT LINE") || !strcasecmp(arg, "INPUT RTL")) {
@@ -134,6 +134,11 @@ bool sdr_serial_command(const char *command)
         else printf("[sdr-error] PRESET index must be 0..%u\n",sdr_cn_preset_count-1);
     } else if(!strncasecmp(arg,"NFM ",4)&&number(arg+4,&c.frequency_hz)){
         c.mode=SDR_NFM;c.frontend=SDR_TUNER;c.enabled=true;c.decode=false;c.monitor=true;configure=true;
+    }
+    else if((!strncasecmp(arg,"CW ",3)&&number(arg+3,&c.frequency_hz)&&(c.mode=SDR_CW,true))||
+            (!strncasecmp(arg,"DSB ",4)&&number(arg+4,&c.frequency_hz)&&(c.mode=SDR_DSB,true))||
+            (!strncasecmp(arg,"SAM ",4)&&number(arg+4,&c.frequency_hz)&&(c.mode=SDR_SAM,true))){
+        c.enabled=true;c.decode=false;c.monitor=true;configure=true;
     }
     else if(!strcasecmp(arg,"IQDUMP"))dump_iq();
     else if(!strcasecmp(arg,"CAPTURE")){

@@ -4,6 +4,9 @@
 #include <stdint.h>
 
 #define SDR_IQ_RATE 288000U
+/* CW: the tuner sits this far below the dial, so a carrier on the dial
+ * frequency is heard as this pitch and the ADC DC offset is filtered out. */
+#define SDR_CW_PITCH_HZ 700
 #define SDR_AUDIO_RATE 48000U
 #define SDR_FFT_BINS 512U
 #define SDR_RECORD_LIMIT (512U * 1024U)
@@ -12,7 +15,9 @@
 
 typedef enum {
     SDR_USB, SDR_LSB, SDR_AM, SDR_WFM, SDR_NFM, SDR_WATERFALL,
-    SDR_ADSB, SDR_SCANNER, SDR_OOK, SDR_RECORD, SDR_MODE_COUNT
+    SDR_ADSB, SDR_SCANNER, SDR_OOK, SDR_RECORD,
+    /* Appended so stored and remote mode numbers stay valid. */
+    SDR_CW, SDR_DSB, SDR_SAM, SDR_MODE_COUNT
 } sdr_mode_t;
 typedef enum { SDR_TUNER, SDR_DIRECT_Q, SDR_BLOG_V4, SDR_UPCONVERTER, SDR_FRONTEND_COUNT } sdr_frontend_t;
 typedef struct {

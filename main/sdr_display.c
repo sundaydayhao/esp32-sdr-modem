@@ -31,7 +31,15 @@ static lv_obj_t *sub_band_info;
 static lv_obj_t *replay_controls,*sd_files,*sd_mode,*sd_hint;
 static bool replay_page;
 static uint32_t sd_catalog=UINT32_MAX;
-static const sdr_mode_t replay_modes[]={SDR_WATERFALL,SDR_WFM,SDR_NFM,SDR_AM,SDR_USB,SDR_LSB,SDR_OOK};
+static const sdr_mode_t replay_modes[]={SDR_WATERFALL,SDR_WFM,SDR_NFM,SDR_AM,SDR_USB,SDR_LSB,SDR_OOK,SDR_CW,SDR_DSB,SDR_SAM};
+/* Demodulator choices offered inside the shortwave and AM apps. */
+static const sdr_mode_t ssb_modes[]={SDR_USB,SDR_LSB,SDR_CW,SDR_DSB};
+static const sdr_mode_t am_modes[]={SDR_AM,SDR_SAM};
+static unsigned variant_index(const sdr_mode_t *modes,unsigned count,unsigned m)
+{
+    for(unsigned n=0;n<count;++n)if(modes[n]==m)return n;
+    return 0;
+}
 static int signal_floor_q8 = -1;
 static lv_obj_t *map_canvas, *map_hint, *map_caption, *aircraft_list, *map_empty, *list_empty;
 static lv_obj_t *map_buttons[3], *aircraft_rows[ADSB_MAX_AIRCRAFT], *aircraft_names[ADSB_MAX_AIRCRAFT];
@@ -69,8 +77,8 @@ static void band_changed(lv_event_t *e);
 static ui_app_t mode_app(unsigned m)
 {
     switch (m) {
-    case SDR_USB: case SDR_LSB: return UI_APP_SSB;
-    case SDR_AM: return UI_APP_AIRBAND;
+    case SDR_USB: case SDR_LSB: case SDR_CW: case SDR_DSB: return UI_APP_SSB;
+    case SDR_AM: case SDR_SAM: return UI_APP_AIRBAND;
     case SDR_WFM: return UI_APP_FM;
     case SDR_NFM: return UI_APP_NFM;
     case SDR_ADSB: return UI_APP_ADSB;
@@ -680,7 +688,7 @@ static void layout(void)
         return;
     keyboard_close();
     const ui_app_t current = replay_page ? UI_APP_IQ : mode_app(lv_dropdown_get_selected(mode));
-    const bool choice = current == UI_APP_SSB || current == UI_APP_IQ;
+    const bool choice = current == UI_APP_SSB || current == UI_APP_AIRBAND || current == UI_APP_IQ;
     ui_theme_title(UI_RECEIVER, ui_app_name(current));
     bool adsb = app == 1, sub = app == 2, iq=app==3;
     bool playback=iq&&replay_page;
@@ -688,10 +696,14 @@ static void layout(void)
     lv_obj_set_flag(variant,LV_OBJ_FLAG_HIDDEN,!choice);
     lv_obj_set_flag(mode_caption,LV_OBJ_FLAG_HIDDEN,!choice);
     if(choice){
-        ui_dropdown_set_options(variant,current==UI_APP_SSB?"USB\nLSB":"IQ capture to SD\nSD IQ replay");
-        lv_dropdown_set_selected(variant,current==UI_APP_SSB?lv_dropdown_get_selected(mode)==SDR_LSB:replay_page);
+        const unsigned m=lv_dropdown_get_selected(mode);
+        ui_dropdown_set_options(variant,current==UI_APP_SSB?"USB\nLSB\nCW\nDSB":
+            current==UI_APP_AIRBAND?"AM\nSAM":"IQ capture to SD\nSD IQ replay");
+        lv_dropdown_set_selected(variant,current==UI_APP_SSB?variant_index(ssb_modes,4,m):
+            current==UI_APP_AIRBAND?variant_index(am_modes,2,m):replay_page);
     }
-    lv_obj_set_flag(decode,LV_OBJ_FLAG_HIDDEN,current!=UI_APP_SSB);
+    lv_obj_set_flag(decode,LV_OBJ_FLAG_HIDDEN,current!=UI_APP_SSB||
+        (lv_dropdown_get_selected(mode)!=SDR_USB&&lv_dropdown_get_selected(mode)!=SDR_LSB));
     lv_obj_set_y(freq_box,y(sub||choice?188:103));
     lv_obj_set_flag(freq_box,LV_OBJ_FLAG_HIDDEN,scanning||playback);
     lv_obj_set_flag(replay_controls,LV_OBJ_FLAG_HIDDEN,!playback);
@@ -738,8 +750,10 @@ static void variant_changed(lv_event_t *e)
 {
     (void)e;
     const unsigned n = lv_dropdown_get_selected(variant);
-    const bool ssb = !replay_page && mode_app(lv_dropdown_get_selected(mode)) == UI_APP_SSB;
-    lv_dropdown_set_selected(mode, ssb ? (n ? SDR_LSB : SDR_USB) : (n ? SDR_MODE_COUNT : SDR_RECORD));
+    const ui_app_t current = replay_page ? UI_APP_IQ : mode_app(lv_dropdown_get_selected(mode));
+    if (current == UI_APP_SSB && n < 4) lv_dropdown_set_selected(mode, ssb_modes[n]);
+    else if (current == UI_APP_AIRBAND && n < 2) lv_dropdown_set_selected(mode, am_modes[n]);
+    else lv_dropdown_set_selected(mode, n ? SDR_MODE_COUNT : SDR_RECORD);
     mode_changed(NULL);
 }
 /* sdr_status_t is several KB, and static data sits in the internal RAM that
@@ -803,7 +817,7 @@ void sdr_display_init(lv_display_t *display)
     card(260, 84, 484, 456);
     card(760, 84, 244, 456);
     mode_caption = small(screen, ui_tr("Receive mode"), 36, 103, 192);
-    mode = dropdown(screen, ui_tr("USB\nLSB\nAM\nWFM\nNFM\nSpectrum\nADS-B aircraft\nBand scan\nSub-GHz receiver\nIQ capture to SD\nSD IQ replay"), 36, 125, 192,
+    mode = dropdown(screen, ui_tr("USB\nLSB\nAM\nWFM\nNFM\nSpectrum\nADS-B aircraft\nBand scan\nSub-GHz receiver\nIQ capture to SD\nCW\nDSB\nSAM\nSD IQ replay"), 36, 125, 192,
                     mode_changed);
     lv_obj_add_flag(mode, LV_OBJ_FLAG_HIDDEN); /* Chosen by the app; see layout(). */
     variant = dropdown(screen, "USB\nLSB", 36, 125, 192, variant_changed);
@@ -822,7 +836,7 @@ void sdr_display_init(lv_display_t *display)
     small(replay_controls,ui_tr("SD IQ file / newest first"),0,0,192);
     sd_files=dropdown(replay_controls,ui_tr("No SD IQ files"),0,23,192,changed);
     small(replay_controls,ui_tr("Replay analysis"),0,77,192);
-    sd_mode=dropdown(replay_controls,ui_tr("Spectrum\nWFM audio\nNFM audio\nAM audio\nUSB audio\nLSB audio\nOOK pulses"),0,100,192,changed);
+    sd_mode=dropdown(replay_controls,ui_tr("Spectrum\nWFM audio\nNFM audio\nAM audio\nUSB audio\nLSB audio\nOOK pulses\nCW audio\nDSB audio\nSAM audio"),0,100,192,changed);
     apply_button=button(screen, ui_tr("Apply frequency"), 36, 398, 192, true, apply, NULL);
     settings_button=button(screen, ui_tr("Receiver settings"), 36, 466, 192, false, show_advanced, NULL);
     plot_title = small(screen, ui_tr("Waterfall / auto contrast"), 276, 104, 206);

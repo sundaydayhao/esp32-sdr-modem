@@ -39,6 +39,12 @@ void feed(sdr_mode_t mode,int sign,double level,double interferer,bool agc)
             if(mode==SDR_WFM||mode==SDR_NFM) phase+=2*PI*(mode==SDR_WFM?35000:2500)*sin(a)/288000;
             else phase=sign*a;
             if(mode==SDR_AM){phase=0;amp=.45*(1+.5*sin(a));}
+            /* SAM: carrier 150 Hz off the dial. DSB: suppressed carrier.
+             * CW: a keyed-down carrier where the offset tuning puts it. */
+            double carrier=2*PI*150*n/288000;
+            if(mode==SDR_SAM){phase=carrier;amp=.45*(1+.5*sin(a));}
+            if(mode==SDR_DSB){phase=carrier;amp=.6*sin(a);}
+            if(mode==SDR_CW){phase=sign*2*PI*SDR_CW_PITCH_HZ*n/288000;amp=.5;}
             double other=2*PI*16000*n/288000;amp*=level;
             /* A weak input only spans a couple of ADC codes: dither it like
              * receiver noise would, or quantization harmonics dominate. */

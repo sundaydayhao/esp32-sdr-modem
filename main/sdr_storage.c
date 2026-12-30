@@ -273,7 +273,7 @@ void sdr_storage_stop(const char *failure)
 }
 bool sdr_storage_replay(const char *name,sdr_mode_t mode,char *error,size_t size)
 {
-    if(!sdr_record_sd_name(name)||!((unsigned)mode<=SDR_WATERFALL||mode==SDR_OOK)){
+    if(!sdr_record_sd_name(name)||!((unsigned)mode<=SDR_WATERFALL||mode==SDR_OOK||(mode>=SDR_CW&&mode<=SDR_SAM))){
         if(error&&size)snprintf(error,size,"Choose a recorded SD IQ file and supported playback mode");
         return false;
     }

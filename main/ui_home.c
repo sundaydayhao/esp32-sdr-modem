@@ -12,9 +12,9 @@ typedef struct {
 } app_info_t;
 static const app_info_t apps[UI_APP_COUNT] = {
     {"FM radio", "88-108 MHz", "FM", 0xE4574C},
-    {"Airband", "AM 118-137 MHz", "AM", 0x3D8BF2},
+    {"Airband", "AM / SAM 118-137 MHz", "AM", 0x3D8BF2},
     {"Two-way radio", "Narrow FM", "NFM", 0x2FA66A},
-    {"Shortwave SSB", "USB / LSB", "SSB", 0xC9822B},
+    {"Shortwave SSB", "USB / LSB / CW / DSB", "SSB", 0xC9822B},
     {"Spectrum", "Live waterfall", LV_SYMBOL_BARS, 0x8A63D2},
     {"Band scan", "Find signals", LV_SYMBOL_LOOP, 0x1E9BA8},
     {"ADS-B aircraft", "1090 MHz map", LV_SYMBOL_GPS, 0x3767C9},
