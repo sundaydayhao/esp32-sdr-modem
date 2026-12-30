@@ -211,7 +211,5 @@ typedef struct {
 } psk_rtty_rx_t;
 
 void psk_rtty_rx_init(psk_rtty_rx_t *rx, const psk_rtty_config_t *config);
-void psk_rtty_rx_set_mode(psk_rtty_rx_t *rx, psk_rtty_mode_t mode);
-void psk_rtty_rx_set_tone(psk_rtty_rx_t *rx, int tone_hz);
 void psk_rtty_rx_set_fec_branch_override(psk_rtty_rx_t *rx, int branch);
 void psk_rtty_rx_feed(psk_rtty_rx_t *rx, const int16_t *samples, size_t count);

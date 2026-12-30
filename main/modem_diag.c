@@ -15,10 +15,10 @@ void modem_diag_log(modem_t *modem, int32_t input_abs_avg)
     ESP_LOGI(TAG, "SDR input=%s generation=%lu", sdr_service_enabled() ? "RTL-SDR" : "line-audio",
              (unsigned long)sdr_service_generation());
     psk_rx_debug_t rx_debug;
-    psk_rx_debug_snapshot(&modem->decoder.psk_rx, &rx_debug);
+    psk_rx_debug_snapshot(&modem->psk_rx, &rx_debug);
     ESP_LOGI(TAG,
              "diag psk=%s rx=%d Hz off=%d mHz peak=%d Hz abs=%d lock=%u sq=%d lvl=%d/%d stable=%d warm=%d sym=%u bits=%u z=%u o=%u dd=%u ch=%u unk=%u fec=%d/%d sel=%u locked=%u pairs=%u/%u total=%u vote=%u/%u out=%u soft=%u coarse=%u pk=%d/%d bins=%d frame=%u/%u/%u",
-             modem_psk_mode_name(modem_get_psk_mode(modem)),
+             psk_mode_name(modem_get_psk_mode(modem)),
              rx_debug.tone_hz, rx_debug.carrier_offset_millihz,
              waterfall_feed_peak_hz(), (int)input_abs_avg,
              rx_debug.lock_state, rx_debug.sq_open, rx_debug.sq_level, rx_debug.sq_thresh,

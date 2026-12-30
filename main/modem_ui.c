@@ -45,7 +45,6 @@ static void ui_task(void *arg)
             last_sequence = 0; last_source = UINT32_MAX;
         }
         state.selected_psk_mode = actual.mode;
-        state.selected_mode = actual.mode == PSK_MODE_BPSK31 ? MODEM_MODE_BPSK31 : MODEM_MODE_PSK63;
         state.selected_tx_psk_mode = actual.tx_mode;
         state.rx_tone_hz = actual.tone_hz; state.tx_tone_hz = actual.tx_tone_hz;
         state.display_role = actual.display_role;

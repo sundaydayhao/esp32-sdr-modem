@@ -1,7 +1,7 @@
 #include "sdr_presets.h"
 /* Receive references, not blanket permission to transmit.
  * MIIT 2019 No.52, categories II (remote control) and IV (metering).
- * Source and complete restrictions: docs/SDR_PORT.md. */
+ * Source and restrictions: docs/USER_GUIDE.md. */
 const sdr_preset_t sdr_cn_presets[] = {
     {"433.92 MHz", "433.05-434.79 MHz\nRemote controls", "OOK pulse timing + IQ\nSensor protocols not decoded",
      433920000, 433050000, 434790000, SDR_OOK},

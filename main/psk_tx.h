@@ -80,8 +80,6 @@ int psk_tx_start_stream(psk_tx_t *tx, psk_mode_t mode, int32_t tone_hz,
 int psk_tx_start_binary_stream(psk_tx_t *tx, psk_mode_t mode, int32_t tone_hz,
                                psk_tx_stream_fetch_cb_t fetch, void *user);
 /* Binary fetch: -1 inserts idle; -2 ends the stream after bounded FEC drain. */
-int psk_tx_start_binary_data(psk_tx_t *tx, psk_mode_t mode, int32_t tone_hz,
-                             const uint8_t *data, size_t length);
 size_t psk_tx_generate(psk_tx_t *tx, int16_t *out, size_t capacity);
 int psk_tx_active(const psk_tx_t *tx);
 void psk_tx_stop(psk_tx_t *tx);

@@ -4,7 +4,7 @@
 uint16_t ui_theme_signal_color(uint8_t level)
 {
     /* Dark noise, blue/cyan weak signals, yellow/orange strong signals,
-     * white peaks. Keep the web palette in sdr.html in sync. */
+     * white peaks. */
     static const uint8_t colors[][3] = {{2, 5, 14}, {8, 15, 48}, {14, 38, 104}, {16, 90, 178},
         {0, 175, 215}, {110, 215, 130}, {250, 225, 65}, {255, 130, 30}, {255, 250, 235}};
     unsigned part = level * 8U / 255, step = level * 8U % 255;

@@ -604,26 +604,6 @@ void psk_rtty_rx_init(psk_rtty_rx_t *rx, const psk_rtty_config_t *config)
     reset_runtime(rx);
 }
 
-void psk_rtty_rx_set_mode(psk_rtty_rx_t *rx, psk_rtty_mode_t mode)
-{
-    if (mode >= PSK_RTTY_MODE_COUNT) {
-        return;
-    }
-    rx->config.mode = mode;
-    reset_runtime(rx);
-}
-
-void psk_rtty_rx_set_tone(psk_rtty_rx_t *rx, int tone_hz)
-{
-    if (tone_hz < 100) {
-        tone_hz = 100;
-    } else if (tone_hz > 3500) {
-        tone_hz = 3500;
-    }
-    rx->config.rx_tone_hz = tone_hz;
-    reset_runtime(rx);
-}
-
 void psk_rtty_rx_set_fec_branch_override(psk_rtty_rx_t *rx, int branch)
 {
     if (!rx) {

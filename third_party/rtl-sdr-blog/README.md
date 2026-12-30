@@ -14,4 +14,4 @@ Preserve notices and corresponding-source obligations when redistributing
 this port or firmware containing it.
 
 Codec2 retains its LGPL-2.1 license in `components/codec2/vendor/COPYING`.
-ESP-IDF/BSP, LVGL and FT8 components retain their respective licenses.
+ESP-IDF/BSP and LVGL components retain their respective licenses.

@@ -13,9 +13,6 @@ typedef struct {
 
 void audio_decim_init(audio_decim_state_t *state);
 
-/* Legacy box-car decimator, kept for simple A/B checks. */
-size_t audio_decim_boxcar(const int16_t *in, size_t in_count, int16_t *out, uint32_t decimation);
-
 /* Streaming mono audio frontend shared by firmware and host tests.
  * It applies a small low-pass cascade before integer decimation and a
  * single-pole DC blocker after decimation. */

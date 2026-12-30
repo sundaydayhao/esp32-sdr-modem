@@ -1,7 +1,7 @@
 /* RTL2832U/R82xx register programming derives from librtlsdr and the
  * RTL-SDR Blog driver (GPL-2.0-or-later). Original tuner authors include
  * Mauro Carvalho Chehab and Steve Markgraf. See third_party/rtl-sdr-blog
- * and docs/SDR_PORT.md for sources, licensing and ESP-IDF port changes. */
+ * for sources and licensing. */
 #include "rtlsdr.h"
 
 #include <stdio.h>
@@ -1205,7 +1205,7 @@ static esp_err_t r82xx_set_freq(rtlsdr_t *dev, uint32_t center_freq_hz)
 
     if (v4) {
         /* RTL-SDR Blog's V4 R828D register sequence, including its HF mixer.
-         * See docs/SDR_PORT.md and third_party/rtl-sdr-blog/COPYING. */
+         * See third_party/rtl-sdr-blog/COPYING. */
         uint8_t notch = (center_freq_hz <= 2200000U ||
             (center_freq_hz >= 85000000U && center_freq_hz <= 112000000U) ||
             (center_freq_hz >= 172000000U && center_freq_hz <= 242000000U)) ? 0 : 8;
@@ -1874,23 +1874,6 @@ esp_err_t rtlsdr_start(rtlsdr_t **out_dev,
     return ESP_OK;
 }
 
-void rtlsdr_stop(rtlsdr_t *dev)
-{
-    if (!dev) {
-        return;
-    }
-    dev->shutting_down = true;
-    if (dev->client) {
-        usb_host_client_unblock(dev->client);
-    }
-    if (xSemaphoreTake(dev->done_sem, pdMS_TO_TICKS(4000)) != pdTRUE) {
-        ESP_LOGE(TAG, "USB task still owns transfers; retaining context"); return;
-    }
-    vSemaphoreDelete(dev->control_done); usb_host_transfer_free(dev->control);
-    vSemaphoreDelete(dev->done_sem);
-    free(dev);
-}
-
 esp_err_t rtlsdr_configure(rtlsdr_t *dev, const rtlsdr_config_t *config)
 {
     if (!dev || !config || !config->center_freq_hz ||
@@ -1910,24 +1893,3 @@ esp_err_t rtlsdr_reconnect(rtlsdr_t *dev)
     if (dev->client) usb_host_client_unblock(dev->client);
     return ESP_OK;
 }
-
-esp_err_t rtlsdr_set_center_freq_hz(rtlsdr_t *dev, uint32_t hz)
-{
-    if (!dev || !hz) return ESP_ERR_INVALID_ARG;
-    portENTER_CRITICAL(&dev->tune_lock);
-    dev->pending_config.center_freq_hz = hz; ++dev->pending_config.generation;
-    dev->config_pending = true;
-    portEXIT_CRITICAL(&dev->tune_lock);
-    return ESP_OK;
-}
-esp_err_t rtlsdr_set_sample_rate_hz(rtlsdr_t *dev, uint32_t hz)
-{
-    if (!dev || (hz != 288000 && hz != 2000000)) return ESP_ERR_INVALID_ARG;
-    portENTER_CRITICAL(&dev->tune_lock);
-    dev->pending_config.sample_rate_hz = hz; ++dev->pending_config.generation;
-    dev->config_pending = true;
-    portEXIT_CRITICAL(&dev->tune_lock);
-    return ESP_OK;
-}
-uint32_t rtlsdr_get_center_freq_hz(const rtlsdr_t *dev) { return dev ? dev->cfg.center_freq_hz : 0; }
-uint32_t rtlsdr_get_sample_rate_hz(const rtlsdr_t *dev) { return dev ? dev->cfg.sample_rate_hz : 0; }

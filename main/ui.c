@@ -409,7 +409,7 @@ static int parse_serial_control_command(const char *cmd, const display_state_t *
     if (cmd_starts(cmd, "STATUS")) {
         printf("[status] role=%s rxmode=%s psk=%s txmode=%s tone=%dHz txtone=%dHz tx=%d/%u content=%s rate=%lu\r\n",
                display_state->display_role ? "TX" : "RX",
-               modem_mode_name(display_state->selected_mode),
+               psk_mode_name(display_state->selected_psk_mode),
                psk_mode_name(display_state->selected_psk_mode),
                psk_mode_name(display_state->selected_tx_psk_mode),
                display_state->rx_tone_hz,

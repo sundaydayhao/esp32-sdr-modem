@@ -27,7 +27,6 @@ typedef struct {
 } sdr_config_t;
 
 const char *sdr_mode_name(sdr_mode_t mode);
-const char *sdr_frontend_name(sdr_frontend_t frontend);
 bool sdr_config_validate(const sdr_config_t *config, char *error, size_t size);
 bool sdr_hardware_frequency(const sdr_config_t *config, uint32_t rf_hz, uint32_t *hardware_hz);
 bool sdr_mode_has_audio(sdr_mode_t mode);

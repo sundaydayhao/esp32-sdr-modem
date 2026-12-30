@@ -10,7 +10,6 @@ esp_err_t audio_input_set_gain_db(float gain_db);
 size_t audio_input_read(int16_t *samples, size_t max_samples, uint32_t timeout_ms);
 size_t audio_output_write(const int16_t *samples, size_t count);
 size_t audio_output_queued(void);
-size_t audio_output_capacity(void);
 void audio_output_clear(void);
 esp_err_t audio_output_set_codec_gain(uint8_t dac_volume, uint8_t headphone_volume);
 

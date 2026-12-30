@@ -13,7 +13,6 @@ typedef struct {
     char text[1024];
     char tx_text[256];
     size_t text_len;
-    modem_mode_t selected_mode;
     psk_mode_t selected_psk_mode;
     psk_mode_t selected_tx_psk_mode;
     transport_mode_t transport_mode;
@@ -37,4 +36,3 @@ int display_take_tone_selection(int *tone_hz);
 int display_take_mode_selection(psk_mode_t *mode);
 int display_take_role_selection(int *display_role);
 int display_take_content_selection(content_type_t *content);
-void display_task_handler(void);

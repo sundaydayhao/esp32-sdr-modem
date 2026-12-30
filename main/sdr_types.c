@@ -7,11 +7,6 @@ const char *sdr_mode_name(sdr_mode_t mode)
                                  "ADS-B", "Scanner", "OOK pulses", "IQ Record"};
     return (unsigned)mode < SDR_MODE_COUNT ? names[mode] : "Invalid";
 }
-const char *sdr_frontend_name(sdr_frontend_t frontend)
-{
-    static const char *names[] = {"Tuner", "Direct Q", "Blog V4", "Upconverter"};
-    return (unsigned)frontend < SDR_FRONTEND_COUNT ? names[frontend] : "Invalid";
-}
 bool sdr_mode_has_audio(sdr_mode_t mode) { return mode >= SDR_USB && mode <= SDR_NFM; }
 uint32_t sdr_sample_rate(sdr_mode_t mode) { return mode == SDR_ADSB ? 2000000U : SDR_IQ_RATE; }
 

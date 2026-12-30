@@ -80,35 +80,6 @@ void psk_rx_reset(psk_rx_t *m)
     backend_init(m);
 }
 
-void psk_rx_set_sample_rate(psk_rx_t *m, int sample_rate_hz)
-{
-    if (!m || sample_rate_hz <= 0) {
-        return;
-    }
-    if (m->config.sample_rate_hz == sample_rate_hz) {
-        return;
-    }
-    m->config.sample_rate_hz = sample_rate_hz;
-    backend_init(m);
-}
-
-void psk_rx_set_mode(psk_rx_t *m, psk_mode_t mode)
-{
-    m->config.mode = mode;
-    backend_init(m);
-}
-
-void psk_rx_set_tone(psk_rx_t *m, int tone_hz)
-{
-    if (tone_hz < 100) {
-        tone_hz = 100;
-    } else if (tone_hz > 3500) {
-        tone_hz = 3500;
-    }
-    m->config.rx_tone_hz = tone_hz;
-    backend_init(m);
-}
-
 void psk_rx_set_afc(psk_rx_t *m, int enabled)
 {
     m->config.afc_enabled = enabled ? 1 : 0;
@@ -126,45 +97,12 @@ void psk_rx_set_afc(psk_rx_t *m, int enabled)
     }
 }
 
-void psk_rx_set_squelch_enabled(psk_rx_t *m, int enabled)
-{
-    m->config.squelch_enabled = enabled ? 1 : 0;
-    if (m->backend_active) {
-        m->rx.squelch_enabled = m->config.squelch_enabled;
-    }
-}
-
 void psk_rx_set_fec_branch_override(psk_rx_t *m, int branch)
 {
     m->fec_branch_override = (branch == 0 || branch == 1) ? branch : -1;
     if (m->backend_active) {
         psk_rtty_rx_set_fec_branch_override(&m->rx, m->fec_branch_override);
     }
-}
-
-psk_mode_t psk_rx_mode(const psk_rx_t *m)
-{
-    return m->config.mode;
-}
-
-int psk_rx_tone_hz(const psk_rx_t *m)
-{
-    return backend_effective_tone_hz(m);
-}
-
-const char *psk_rx_mode_name(psk_mode_t mode)
-{
-    return psk_mode_name(mode);
-}
-
-const psk_mode_info_t *psk_rx_mode_info(const psk_rx_t *m)
-{
-    return psk_mode_info(m->config.mode);
-}
-
-int psk_rx_mode_supported(psk_mode_t mode)
-{
-    return psk_mode_can_decode(mode);
 }
 
 void psk_rx_debug_snapshot(const psk_rx_t *m, psk_rx_debug_t *debug)

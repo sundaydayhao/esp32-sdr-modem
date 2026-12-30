@@ -68,17 +68,8 @@ typedef struct {
 
 void psk_rx_init(psk_rx_t *m, const psk_rx_config_t *config);
 void psk_rx_reset(psk_rx_t *m);
-void psk_rx_set_sample_rate(psk_rx_t *m, int sample_rate_hz);
-void psk_rx_set_mode(psk_rx_t *m, psk_mode_t mode);
-void psk_rx_set_tone(psk_rx_t *m, int tone_hz);
 void psk_rx_set_afc(psk_rx_t *m, int enabled);
-void psk_rx_set_squelch_enabled(psk_rx_t *m, int enabled);
 void psk_rx_set_fec_branch_override(psk_rx_t *m, int branch);
-psk_mode_t psk_rx_mode(const psk_rx_t *m);
-int psk_rx_tone_hz(const psk_rx_t *m);
-const char *psk_rx_mode_name(psk_mode_t mode);
-const psk_mode_info_t *psk_rx_mode_info(const psk_rx_t *m);
-int psk_rx_mode_supported(psk_mode_t mode);
 void psk_rx_debug_snapshot(const psk_rx_t *m, psk_rx_debug_t *debug);
 size_t psk_rx_process(psk_rx_t *m, const int16_t *samples, size_t count,
                          char *out, size_t out_size);

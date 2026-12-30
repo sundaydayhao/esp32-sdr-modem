@@ -207,11 +207,6 @@ size_t audio_output_queued(void)
     return 0;
 }
 
-size_t audio_output_capacity(void)
-{
-    return 4096;
-}
-
 void audio_output_clear(void)
 {
 }

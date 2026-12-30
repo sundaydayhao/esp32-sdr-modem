@@ -2,7 +2,9 @@
 
 Vendored from [drowe67/codec2](https://github.com/drowe67/codec2), version 1.2.0,
 commit `310777b1c6f1af0bc7c72f5b32f80f6fd9136962` (also recorded in
-`UPSTREAM_COMMIT`). `vendor/src` is an unmodified upstream snapshot. The
+`UPSTREAM_COMMIT`). `vendor/src` is an unmodified subset of upstream:
+only the sources and headers this build includes, plus the codebook generator and
+its inputs. The
 upstream LGPL-2.1 license is in `vendor/COPYING`; source copyright notices are
 preserved. `upstream/`, if present, is an unused retrieval checkout, not a build
 input. The firmware uses only the explicit list in `sources.cmake`.
@@ -27,6 +29,7 @@ codebook configuration with libc allocator hooks.
 Regenerate them with `python tools/prepare_codec2.py` from the project root
 (Windows/Cygwin GCC). `include/codec2/version.h` matches the upstream CMake
 project version. No Codec2 source modifications were needed.
+Switching to another Codec2 mode means restoring the missing files from upstream.
 
 Future FreeDV 700D/700E work must explicitly add its API, OFDM, LDPC, framing,
 resampling and synchronization dependencies and separate real-time tests; merely

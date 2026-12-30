@@ -677,60 +677,6 @@ int psk_tx_start_binary_stream(psk_tx_t *tx, psk_mode_t mode, int32_t tone_hz,
     return rc;
 }
 
-int psk_tx_start_binary_data(psk_tx_t *tx, psk_mode_t mode, int32_t tone_hz,
-                             const uint8_t *data, size_t length)
-{
-    if (!tx || !data || length == 0U) {
-        return -1;
-    }
-
-    const psk_mode_info_t *info = psk_mode_info(mode);
-    if (!info || info->baud <= 0.0f || info->bits_per_symbol == 0U || info->carriers == 0U) {
-        return -2;
-    }
-
-    reset_tx(tx);
-    load_mode(info, tx, tone_hz);
-    tx->preamble_symbols = info->dcd_bits ? info->dcd_bits : 32U;
-    if (tx->fec && tx->family == PSK_MODE_FAMILY_8PSK) {
-        tx->fec_preamble_bits = tx->preamble_symbols;
-        tx->preamble_symbols /= 2U;
-    }
-    tx->postamble_symbols = 0U;
-
-    size_t raw_len = 0U;
-    for (uint16_t i = 0U; i < tx->fec_preamble_bits; ++i) {
-        psk_codec_append_bit(s_tx_raw_bits, &raw_len, 0U);
-    }
-    for (size_t pos = 0U; pos < length; ++pos) {
-        for (int bit = 7; bit >= 0; --bit) {
-            psk_codec_append_bit(s_tx_raw_bits, &raw_len,
-                                 (uint8_t)((data[pos] >> bit) & 1U));
-        }
-    }
-    if (tx->fec && tx->family == PSK_MODE_FAMILY_8PSK) {
-        const uint16_t flush_chars = tx->fec_flush_chars ? tx->fec_flush_chars : 32U;
-        for (uint16_t i = 0U; i < (uint16_t)(flush_chars * 8U); ++i) {
-            psk_codec_append_bit(s_tx_raw_bits, &raw_len, 0U);
-        }
-    }
-
-    const size_t payload_len = build_encoded_payload_stream(tx, raw_len);
-    if (payload_len == 0U) {
-        return -3;
-    }
-
-    tx->payload_len = payload_len;
-    tx->payload_pos = 0U;
-    tx->preamble_left = tx->preamble_symbols;
-    tx->postamble_left = tx->postamble_symbols;
-    tx->stage = PSK_TX_STAGE_PREAMBLE;
-    tx->active = 1U;
-    tx->symbol_position = tx->symbol_period_samples;
-    tx->binary_stream = 1U;
-    return 0;
-}
-
 size_t psk_tx_generate(psk_tx_t *tx, int16_t *out, size_t capacity)
 {
     if (!tx || !out || capacity == 0U || !tx->active) {

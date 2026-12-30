@@ -97,8 +97,8 @@ static void begin_session(modem_t *modem)
     waterfall_feed_set_tx_role(s_display_role != 0);
     ++s_settings.epoch;
     rsid_rx_reset(&s_rsid_rx, modem->config.rx_tone_hz);
-    psk_rx_reset(&modem->decoder.psk_rx);
-    psk_rx_set_binary_sync(&modem->decoder.psk_rx,
+    psk_rx_reset(&modem->psk_rx);
+    psk_rx_set_binary_sync(&modem->psk_rx,
                           s_settings.content == CONTENT_AUDIO ? VOICE_SYNC_WORD : 0);
     content_begin(s_settings.content, s_display_role != 0, s_settings.enabled,
                   s_settings.codec_rate, s_settings.epoch);
@@ -186,9 +186,6 @@ static void apply_control_event(modem_t *modem, const control_cmd_t *event)
     case CONTROL_VOICE_RATE:
         if (event->codec_rate != VOICE_RATE) return;
         s_settings.codec_rate = event->codec_rate; break;
-    case CONTROL_MODE_CHANGED:
-        if (s_settings.content != CONTENT_TEXT) return;
-        modem_set_mode(modem, event->mode); break;
     case CONTROL_PSK_MODE_CHANGED:
         if (!mode_allowed(s_settings.content, event->psk_mode)) return;
         modem_set_psk_mode(modem, event->psk_mode); break;
@@ -220,7 +217,7 @@ static void apply_control_event(modem_t *modem, const control_cmd_t *event)
     case CONTROL_RX_DIAG:
         modem_diag_log(modem, s_input_abs_avg); return;
     case CONTROL_RX_FEC_BRANCH:
-        psk_rx_set_fec_branch_override(&modem->decoder.psk_rx, event->fec_branch_override); return;
+        psk_rx_set_fec_branch_override(&modem->psk_rx, event->fec_branch_override); return;
     default: return;
     }
     begin_session(modem);
@@ -230,7 +227,7 @@ static void audio_task(void *arg)
 {
     (void)arg;
     const modem_config_t config = {
-        .mode = MODEM_MODE_BPSK31, .psk_mode = PSK_MODE_BPSK31,
+        .psk_mode = PSK_MODE_BPSK31,
         .sample_rate_hz = BOARD_MODEM_SAMPLE_RATE_HZ, .rx_tone_hz = 2000, .squelch = 35,
     };
     modem_t *modem = &s_audio_modem;
@@ -290,7 +287,7 @@ static void audio_task(void *arg)
             if (s_input_abs_avg >= RX_INPUT_OPEN_ABS_AVG) {
                 if (!input_open) {
                     modem_set_psk_mode(modem, modem_get_psk_mode(modem));
-                    psk_rx_set_binary_sync(&modem->decoder.psk_rx,
+                    psk_rx_set_binary_sync(&modem->psk_rx,
                         s_settings.content == CONTENT_AUDIO ? VOICE_SYNC_WORD : 0);
                     input_open = 1;
                 }
@@ -306,7 +303,7 @@ static void audio_task(void *arg)
                                                  s_audio_decoded, sizeof(s_audio_decoded));
                 if (s_settings.content == CONTENT_TEXT) publish_decoded_text(s_audio_decoded, len);
                 else if (content_receive((const uint8_t *)s_audio_decoded, len))
-                    psk_rx_reacquire_binary(&modem->decoder.psk_rx);
+                    psk_rx_reacquire_binary(&modem->psk_rx);
             }
             const uint32_t elapsed = (uint32_t)(esp_timer_get_time() - block_start);
             dsp_sum += elapsed; dsp_samples += count;
@@ -320,7 +317,7 @@ static void audio_task(void *arg)
         const uint64_t window = (uint64_t)(now - window_start);
         if (window >= 1000000) {
             psk_rx_debug_t debug;
-            psk_rx_debug_snapshot(&modem->decoder.psk_rx, &debug);
+            psk_rx_debug_snapshot(&modem->psk_rx, &debug);
             status.mode = modem_get_psk_mode(modem);
             status.tone_hz = modem->config.rx_tone_hz;
             status.lock_state = input_open ? debug.lock_state : 0;

@@ -373,8 +373,6 @@ int display_take_content_selection(content_type_t *content)
     return pending;
 }
 
-void display_task_handler(void) {}
-
 static void build_ui(lv_display_t *disp)
 {
     lv_obj_t *screen = lv_display_get_screen_active(disp);

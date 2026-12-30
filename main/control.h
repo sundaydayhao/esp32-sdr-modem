@@ -8,7 +8,6 @@
 
 typedef enum {
     CONTROL_NONE,
-    CONTROL_MODE_CHANGED,
     CONTROL_PSK_MODE_CHANGED,
     CONTROL_TRANSPORT_CHANGED,
     CONTROL_TONE_CHANGED,
@@ -29,7 +28,6 @@ typedef enum {
 
 typedef struct {
     control_type_t type;
-    modem_mode_t mode;
     psk_mode_t psk_mode;
     psk_mode_t tx_psk_mode;
     transport_mode_t transport_mode;
