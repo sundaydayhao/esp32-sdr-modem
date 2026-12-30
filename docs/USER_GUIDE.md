@@ -111,7 +111,7 @@ USB Serial/JTAG，一行一条，可带 `@` 前缀。
 | `SDR PPM <-200..200>` | 频偏校正；重启复位 |
 | `SDR CAPTURE` / `STOPCAP` | 开始 / 停止录制 |
 | `SDR SDREFRESH` / `FILES` | 重新扫描 SD / 列出文件 |
-| `SDR PLAY <序号> <模式号>` / `STOPPLAY` | 重放。模式号：0 USB、1 LSB、2 AM、3 WFM、4 NFM、5 频谱、8 OOK、10 CW、11 DSB、12 SAM、（DRM IF、AIS、LBJ 不支持重放） |
+| `SDR PLAY <序号> <模式号>` / `STOPPLAY` | 重放。模式号：0 USB、1 LSB、2 AM、3 WFM、4 NFM、5 频谱、8 OOK、10 CW、11 DSB、12 SAM（DRM IF、AIS、LBJ 不支持重放） |
 | `SDR IQDUMP` | 二进制导出当前录制文件（供脚本使用） |
 | `SDR USBRESET` | 重新枚举接收棒 |
 | `SDR PAIR` / `SDR PAIR RESET` | 查看 / 重置配对凭据 |
