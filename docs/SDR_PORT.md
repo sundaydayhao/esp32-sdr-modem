@@ -304,7 +304,7 @@ IQ/Scan 或频谱重放会关闭监听，原 LCD/Web 切换到 WFM 时没有重�
 
 生产 LVGL 和网页交互检查均通过，覆盖 IQ/SD 频谱重放切回 Radio、AM/NFM 默认监听及手动静音保留；ESP-IDF 构建通过。镜像为 1,973,728 字节，SHA-256 `795b0df195523b7fc5a8bc7fac5348b52bc7ae68a6b648e5974d6b0c2d134c22`，COM21 烧录并校验成功。证据为 `build/wfm-audio-{build,lcd-checks,web-checks,flash}-20260910.log`。烧录后 25.047 秒观察未发现 panic 或额外启动，最终为 WFM 89.8 MHz、监听打开、音量 35，IQ/PCM/监听丢块均为 0；SD 目录有 4 份文件，本轮未清空或删除。证据 `build/wfm-audio-final-20260910.{log,json}`。用户已确认恢复声音，随后反馈噪声较大且从 SPK+/SPK− 引出。
 
-板卡原理图中 SPK 输出来自 NS4150B 单声道 D 类功放；SPK− 为功放输出端，不是 GND。官方板卡说明将此端口用于无源扬声器，不能按普通耳机/线路输出的共地接口接线。核对资料为项目内 `ESP32-P4X-Function-EV-Board-CN/01_Schematic/SCH_ESP32-P4X_FUNCTION_EV_BOARD_V1.8_20260805.pdf` 的音频页，以及 [Espressif P4X 板卡说明](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32p4/esp32-p4x-function-ev-board/user_guide.html)。仍需确认用户的实际负载和接线，才能区分接口问题、功放底噪与 FM 接收噪声。
+板卡原理图中 SPK 输出来自 NS4150B 单声道 D 类功放；SPK− 为功放输出端，不是 GND。官方板卡说明将此端口用于无源扬声器，不能按普通耳机/线路输出的共地接口接线。核对资料为硬件资料仓库 [esp32-p4-function-ev-board-docs](https://github.com/sundaydayhao/esp32-p4-function-ev-board-docs) 中的 `ESP32-P4X-Function-EV-Board-CN/01_Schematic/SCH_ESP32-P4X_FUNCTION_EV_BOARD_V1.8_20260805.pdf` 的音频页，以及 [Espressif P4X 板卡说明](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32p4/esp32-p4x-function-ev-board/user_guide.html)。仍需确认用户的实际负载和接线，才能区分接口问题、功放底噪与 FM 接收噪声。
 
 进一步采集实际 89.8 MHz WFM 解调后的 6 秒、48 kHz 单声道 PCM，288,000 样本、CRC-32 `ad3b2591`，峰值 19,981、削波样本 0；采集开始时 IQ/PCM/监听丢块均为 0。证据为 `build/wfm-noise-digital-20260910.{wav,json,raw}`。采样位于软件监听音量及模拟功放之前，只能验证数字数据，不能据此宣称模拟输出无噪声或噪声已修复；本轮未因该反馈盲目更改解调滤波参数。
 
