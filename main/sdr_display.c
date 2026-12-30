@@ -14,8 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-static lv_obj_t *screen, *modem_screen, *mode, *frontend, *freq, *converter, *scan_from, *scan_to;
-static lv_obj_t *enabled, *decode, *monitor, *volume, *status, *metrics, *text, *axis, *error_label;
+static lv_obj_t *screen, *net_screen, *variant, *mode, *frontend, *freq, *converter, *scan_from, *scan_to;
+static lv_obj_t *decode, *monitor, *volume, *status, *metrics, *text, *axis, *error_label;
 static lv_obj_t *canvas, *keyboard, *record_button, *record_label, *details_box, *wave_chart, *rf_empty,
     *advanced_error;
 static lv_obj_t *advanced, *band, *band_caption, *mode_caption, *plot_title, *details_title;
@@ -37,6 +37,12 @@ static lv_obj_t *map_canvas, *map_hint, *map_caption, *aircraft_list, *map_empty
 static lv_obj_t *map_buttons[3], *aircraft_rows[ADSB_MAX_AIRCRAFT], *aircraft_names[ADSB_MAX_AIRCRAFT];
 static lv_obj_t *aircraft_details[ADSB_MAX_AIRCRAFT], *aircraft_pins[ADSB_MAX_AIRCRAFT];
 static lv_obj_t *map_scale, *network_button;
+static ui_page_t network_back = UI_HOME;
+/* Each app returns to the frequency it was last used on. */
+static uint32_t app_frequency[UI_APP_COUNT] = {
+    [UI_APP_FM] = 106200000, [UI_APP_AIRBAND] = 121500000, [UI_APP_NFM] = 439500000,
+    [UI_APP_SSB] = 28400000, [UI_APP_SPECTRUM] = 100000000, [UI_APP_SCAN] = 100000000,
+    [UI_APP_ADSB] = 1090000000, [UI_APP_REMOTE] = 433920000, [UI_APP_IQ] = 433920000};
 static lv_obj_t *network_panel, *network_ssid, *network_password, *network_state, *network_keys;
 static lv_obj_t *network_info, *passkey_box;
 static lv_chart_series_t *wave_series;
@@ -60,6 +66,20 @@ static int y(int n)
 }
 static void layout(void);
 static void band_changed(lv_event_t *e);
+static ui_app_t mode_app(unsigned m)
+{
+    switch (m) {
+    case SDR_USB: case SDR_LSB: return UI_APP_SSB;
+    case SDR_AM: return UI_APP_AIRBAND;
+    case SDR_WFM: return UI_APP_FM;
+    case SDR_NFM: return UI_APP_NFM;
+    case SDR_ADSB: return UI_APP_ADSB;
+    case SDR_SCANNER: return UI_APP_SCAN;
+    case SDR_OOK: return UI_APP_REMOTE;
+    case SDR_WATERFALL: return UI_APP_SPECTRUM;
+    default: return UI_APP_IQ;
+    }
+}
 static uint32_t view_epoch(const sdr_status_t *s) { return s->view_generation?s->view_generation:s->generation; }
 static lv_obj_t *label(lv_obj_t *p, const char *v, int l, int t, int w)
 {
@@ -267,7 +287,6 @@ static void fill(const sdr_config_t *c)
         snprintf(number, sizeof(number), "%.6f", values[n] / 1e6);
         lv_textarea_set_text(entries[n], number);
     }
-    lv_obj_set_state(enabled, LV_STATE_CHECKED, c->enabled);
     lv_obj_set_state(decode, LV_STATE_CHECKED, c->decode);
     lv_obj_set_state(monitor, LV_STATE_CHECKED, c->monitor);
     lv_slider_set_value(volume, c->volume, LV_ANIM_OFF);
@@ -299,7 +318,7 @@ static void apply(lv_event_t *e)
     sdr_config_t c = snapshot.config;
     c.mode = lv_dropdown_get_selected(mode);
     c.frontend = lv_dropdown_get_selected(frontend);
-    c.enabled = app==2 || app==3 || lv_obj_has_state(enabled, LV_STATE_CHECKED);
+    c.enabled = true; /* Applying a tuning always means: receive. */
     c.decode = lv_obj_has_state(decode, LV_STATE_CHECKED);
     c.monitor = lv_obj_has_state(monitor, LV_STATE_CHECKED);
     if(app==3){c.decode=false;c.monitor=false;}
@@ -334,7 +353,6 @@ static void mode_changed(lv_event_t *e)
     if(m==SDR_MODE_COUNT){replay_page=true;app=3;dirty=false;show_error("");layout();return;}
     replay_page=false;
     changed(NULL);
-    lv_obj_add_state(enabled,LV_STATE_CHECKED);
     lv_obj_set_state(decode, LV_STATE_CHECKED, m == SDR_USB || m == SDR_LSB);
     /* IQ/scan and SD spectrum replay turn monitoring off. Entering an
      * audio receiver must restore its output; Apply still honors an
@@ -540,10 +558,7 @@ static void map_pan(lv_event_t *e)
 }
 static void network_close(void)
 {
-    if (!network_panel) return;
-    lv_keyboard_set_textarea(network_keys, NULL);
-    lv_obj_add_flag(network_keys, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(network_panel, LV_OBJ_FLAG_HIDDEN);
+    ui_theme_open(network_back);
 }
 static void network_status(void)
 {
@@ -575,27 +590,29 @@ static void network_refresh(lv_timer_t *timer)
         } else
             lv_obj_add_flag(passkey_box, LV_OBJ_FLAG_HIDDEN);
     }
-    if (!lv_obj_has_flag(network_panel, LV_OBJ_FLAG_HIDDEN))
+    if (lv_screen_active() == net_screen)
         network_status();
 }
 static void network_type(lv_event_t *e)
 {
     lv_keyboard_set_textarea(network_keys, lv_event_get_target(e));
 }
-static void network_open(lv_event_t *e)
+void sdr_display_open_network(ui_page_t back)
 {
-    (void)e;
     net_uplink_status_t net;
     net_uplink_get_status(&net);
+    network_back = back;
     keyboard_close();
     lv_textarea_set_text(network_ssid, net.ssid);
     lv_textarea_set_text(network_password, ""); /* never read back */
     lv_keyboard_set_textarea(network_keys, network_ssid);
     network_status();
-    lv_obj_remove_flag(network_panel, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_remove_flag(network_keys, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_move_foreground(network_panel);
-    lv_obj_move_foreground(network_keys);
+    ui_theme_open(UI_NETWORK);
+}
+static void network_open(lv_event_t *e)
+{
+    (void)e;
+    sdr_display_open_network(UI_RECEIVER);
 }
 static void network_action(lv_event_t *e)
 {
@@ -628,7 +645,11 @@ static lv_obj_t *network_field(const char *title, int left, uint32_t limit)
 }
 static void create_network_panel(void)
 {
+    net_screen = lv_obj_create(NULL);
+    ui_theme_screen(net_screen, UI_NETWORK);
+    ui_theme_title(UI_NETWORK, ui_app_name(UI_APP_NETWORK));
     network_panel = card(20, 84, 984, 222);
+    lv_obj_set_parent(network_panel, net_screen);
     label(network_panel, ui_tr("Network"), 24, 16, 300);
     network_state = small(network_panel, "", 340, 20, 610);
     network_ssid = network_field(ui_tr("Wi-Fi name (router or phone hotspot)"), 24, 32);
@@ -638,12 +659,11 @@ static void create_network_panel(void)
     button(network_panel, ui_tr("Forget network"), 248, 146, 200, false, network_action, (void *)1);
     button(network_panel, ui_tr("Close"), 832, 146, 104, false, network_action, (void *)2);
     network_info = small(network_panel, "", 24, 192, 930);
-    network_keys = lv_keyboard_create(screen);
+    network_keys = lv_keyboard_create(net_screen);
     lv_obj_set_style_align(network_keys, LV_ALIGN_TOP_LEFT, 0);
     lv_obj_set_pos(network_keys, x(20), y(314));
     lv_obj_set_size(network_keys, x(984), y(272));
     lv_obj_set_style_text_font(network_keys, &ui_font_18, LV_PART_ITEMS);
-    network_close();
     passkey_box = lv_obj_create(lv_layer_top());
     lv_obj_set_size(passkey_box, x(520), y(96));
     lv_obj_align(passkey_box, LV_ALIGN_TOP_MID, 0, y(8));
@@ -659,22 +679,29 @@ static void layout(void)
     if (!canvas || !aircraft_list)
         return;
     keyboard_close();
-    network_close();
+    const ui_app_t current = replay_page ? UI_APP_IQ : mode_app(lv_dropdown_get_selected(mode));
+    const bool choice = current == UI_APP_SSB || current == UI_APP_IQ;
+    ui_theme_title(UI_RECEIVER, ui_app_name(current));
     bool adsb = app == 1, sub = app == 2, iq=app==3;
     bool playback=iq&&replay_page;
     bool scanning=iq && !playback && lv_dropdown_get_selected(mode)==SDR_SCANNER;
-    lv_obj_remove_flag(mode,LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_y(freq_box,y(sub?261:188));
+    lv_obj_set_flag(variant,LV_OBJ_FLAG_HIDDEN,!choice);
+    lv_obj_set_flag(mode_caption,LV_OBJ_FLAG_HIDDEN,!choice);
+    if(choice){
+        ui_dropdown_set_options(variant,current==UI_APP_SSB?"USB\nLSB":"IQ capture to SD\nSD IQ replay");
+        lv_dropdown_set_selected(variant,current==UI_APP_SSB?lv_dropdown_get_selected(mode)==SDR_LSB:replay_page);
+    }
+    lv_obj_set_flag(decode,LV_OBJ_FLAG_HIDDEN,current!=UI_APP_SSB);
+    lv_obj_set_y(freq_box,y(sub||choice?188:103));
     lv_obj_set_flag(freq_box,LV_OBJ_FLAG_HIDDEN,scanning||playback);
     lv_obj_set_flag(replay_controls,LV_OBJ_FLAG_HIDDEN,!playback);
     lv_obj_set_flag(sd_hint,LV_OBJ_FLAG_HIDDEN,!iq||scanning||playback);
-    lv_obj_set_flag(enabled,LV_OBJ_FLAG_HIDDEN,iq||sub);
     lv_obj_set_y(apply_button,y(scanning||playback||sub?432:398));
     lv_obj_set_y(settings_button,y(scanning||playback||sub?486:466));
     ui_label_set_text(lv_obj_get_child(apply_button,0),playback?ui_tr("Refresh SD card"):scanning?ui_tr("Start scan"):iq||sub?ui_tr("Connect RTL-SDR"):ui_tr("Apply frequency"));
     if(scan_controls){
         lv_obj_set_parent(scan_controls,scanning?screen:advanced);
-        lv_obj_set_pos(scan_controls,x(scanning?36:24),y(scanning?188:176));
+        lv_obj_set_pos(scan_controls,x(scanning?36:24),y(scanning?103:176));
         lv_obj_set_size(scan_controls,x(scanning?192:496),y(scanning?151:72));
         lv_obj_set_width(scan_from,x(scanning?192:234));
         lv_obj_set_pos(scan_to,x(scanning?0:258),y(scanning?100:23));
@@ -686,7 +713,6 @@ static void layout(void)
     lv_obj_set_flag(band_caption, LV_OBJ_FLAG_HIDDEN, !sub);
     lv_obj_set_flag(sub_band_info,LV_OBJ_FLAG_HIDDEN,!sub);
     if(sub)ui_label_set_text(sub_band_info,sdr_cn_presets[preset_index].usage);
-    ui_label_set_text(mode_caption,ui_tr("Receive mode"));
     lv_obj_set_flag(plot_title, LV_OBJ_FLAG_HIDDEN, adsb);
     lv_obj_set_flag(signal_key, LV_OBJ_FLAG_HIDDEN, adsb);
     lv_obj_set_flag(canvas, LV_OBJ_FLAG_HIDDEN, adsb);
@@ -708,13 +734,67 @@ static void layout(void)
         ui_label_set_text(details_title, sub ? ui_tr("Sub-GHz receiver") : playback?ui_tr("SD IQ replay"):scanning?ui_tr("Scan progress"):iq?ui_tr("SD IQ capture"):ui_tr("Received content"));
     map_dirty = true;
 }
-void sdr_display_open(void)
+static void variant_changed(lv_event_t *e)
 {
+    (void)e;
+    const unsigned n = lv_dropdown_get_selected(variant);
+    const bool ssb = !replay_page && mode_app(lv_dropdown_get_selected(mode)) == UI_APP_SSB;
+    lv_dropdown_set_selected(mode, ssb ? (n ? SDR_LSB : SDR_USB) : (n ? SDR_MODE_COUNT : SDR_RECORD));
+    mode_changed(NULL);
+}
+/* sdr_status_t is several KB, and static data sits in the internal RAM that
+ * HTTP and Bluetooth need: every screen shares this one LVGL-thread copy. */
+bool sdr_display_running_app(ui_app_t *out, const sdr_status_t **status)
+{
+    sdr_service_get_status(&snapshot);
+    *out = snapshot.replay_source || snapshot.replaying ? UI_APP_IQ : mode_app(snapshot.config.mode);
+    if (status) *status = &snapshot;
+    return snapshot.config.enabled;
+}
+bool sdr_display_open_app(ui_app_t target, char *error, size_t size)
+{
+    ui_app_t running;
+    const bool enabled = sdr_display_running_app(&running, NULL);
+    const bool stay = (enabled && running == target) || (replay_page && target == UI_APP_IQ);
+    if (!stay) {
+        if (snapshot.recording || snapshot.record_saving || snapshot.replaying) {
+            snprintf(error, size, "%s", "Stop recording or replay before changing mode.");
+            return false;
+        }
+        sdr_config_t c = snapshot.config;
+        if (enabled) app_frequency[running] = c.frequency_hz;
+        static const sdr_mode_t modes[] = {
+            [UI_APP_FM] = SDR_WFM, [UI_APP_AIRBAND] = SDR_AM, [UI_APP_NFM] = SDR_NFM, [UI_APP_SSB] = SDR_USB,
+            [UI_APP_SPECTRUM] = SDR_WATERFALL, [UI_APP_SCAN] = SDR_SCANNER, [UI_APP_ADSB] = SDR_ADSB,
+            [UI_APP_REMOTE] = SDR_OOK, [UI_APP_IQ] = SDR_RECORD};
+        if (target == UI_APP_REMOTE) {
+            if (sdr_cn_presets[preset_index].mode != SDR_OOK) preset_index = 0;
+            sdr_preset_apply(preset_index, &c);
+        } else {
+            c.mode = modes[target];
+            c.frequency_hz = app_frequency[target];
+            c.enabled = true;
+            c.monitor = sdr_mode_has_audio(c.mode);
+            c.decode = c.mode == SDR_USB;
+        }
+        /* Broadcast FM and ADS-B are tuner bands; elsewhere keep the user's
+         * input hardware unless it cannot reach the frequency. */
+        char ignored[8];
+        if (target == UI_APP_FM || target == UI_APP_ADSB || !sdr_config_validate(&c, ignored, sizeof(ignored)))
+            c.frontend = SDR_TUNER;
+        if (!sdr_service_configure(&c, error, size)) return false;
+        replay_page = false;
+        fill(&c);
+        map_dirty = true;
+    } else if (replay_page && target != UI_APP_IQ) {
+        fill(&snapshot.config);
+    }
+    show_error("");
     ui_theme_open(UI_RECEIVER);
+    return true;
 }
 void sdr_display_init(lv_display_t *display)
 {
-    modem_screen = lv_display_get_screen_active(display);
     width = lv_display_get_horizontal_resolution(display);
     height = lv_display_get_vertical_resolution(display);
     screen = lv_obj_create(NULL);
@@ -725,19 +805,16 @@ void sdr_display_init(lv_display_t *display)
     mode_caption = small(screen, ui_tr("Receive mode"), 36, 103, 192);
     mode = dropdown(screen, ui_tr("USB\nLSB\nAM\nWFM\nNFM\nSpectrum\nADS-B aircraft\nBand scan\nSub-GHz receiver\nIQ capture to SD\nSD IQ replay"), 36, 125, 192,
                     mode_changed);
-    band_caption=small(screen,ui_tr("China mainland / RX"),36,179,192);
-    band = dropdown(screen, "", 36, 202, 192, band_changed);
+    lv_obj_add_flag(mode, LV_OBJ_FLAG_HIDDEN); /* Chosen by the app; see layout(). */
+    variant = dropdown(screen, "USB\nLSB", 36, 125, 192, variant_changed);
+    band_caption=small(screen,ui_tr("China mainland / RX"),36,103,192);
+    band = dropdown(screen, "", 36, 125, 192, band_changed);
     lv_dropdown_clear_options(band);
     for (unsigned n = 0; n < sdr_cn_preset_count; n++)
         lv_dropdown_add_option(band, sdr_cn_presets[n].name, LV_DROPDOWN_POS_LAST);
     freq_box=lv_obj_create(screen);lv_obj_remove_style_all(freq_box);
     lv_obj_set_pos(freq_box,x(36),y(188));lv_obj_set_size(freq_box,x(192),y(75));
     freq = input(freq_box, ui_tr("Receive frequency / MHz"), 0, 0, 192);
-    enabled = lv_checkbox_create(screen);
-    ui_checkbox_set_text(enabled, ui_tr("SDR input"));
-    lv_obj_set_pos(enabled, x(36), y(275));
-    lv_obj_set_ext_click_area(enabled, 10);
-    lv_obj_add_event_cb(enabled, changed, LV_EVENT_VALUE_CHANGED, NULL);
     sub_band_info=small(screen,"",776,486,212);
     sd_hint=small(screen,ui_tr("SD card status"),36,271,192);
     replay_controls=lv_obj_create(screen);lv_obj_remove_style_all(replay_controls);
@@ -812,11 +889,11 @@ void sdr_display_init(lv_display_t *display)
     lv_obj_set_style_bg_color(work_progress,lv_color_hex(UI_EDGE),LV_PART_MAIN);
     lv_obj_set_style_bg_color(work_progress,lv_color_hex(UI_ACCENT),LV_PART_INDICATOR);
     scan_peak_button=button(screen,ui_tr("Inspect strongest"),776,390,212,false,inspect_peak,NULL);
-    status = label(screen, ui_tr("USB receiver not connected"), 20, 553, 600);
+    status = label(screen, ui_tr("USB receiver not connected"), 20, 553, 984);
     metrics = small(screen, "", 20, 581, 984);
     /* Action failures temporarily use the existing footer; normal operation
      * has no extra heading or success-message row. */
-    error_label = small(screen, "", 20, 553, 600);
+    error_label = small(screen, "", 20, 553, 984);
     lv_obj_set_style_text_color(error_label, lv_color_hex(0xF6B36B), 0);
     lv_obj_add_flag(error_label, LV_OBJ_FLAG_HIDDEN);
     map_pixels = heap_caps_aligned_alloc(LV_DRAW_BUF_ALIGN, LV_CANVAS_BUF_SIZE(cw, ch, 16, LV_DRAW_BUF_STRIDE_ALIGN),
@@ -912,21 +989,16 @@ void sdr_display_init(lv_display_t *display)
                             .scan_stop_hz = 108000000,
                             .volume = 35};
     fill(&initial);
-    lv_obj_t *pairing = small(screen, ui_tr("Tap for network and phone connection"), 644, 555, 360);
-    lv_obj_add_flag(pairing, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_ext_click_area(pairing, 14);
-    lv_obj_add_event_cb(pairing, network_open, LV_EVENT_CLICKED, NULL);
-    sdr_display_open();
 }
 const char *sdr_display_modem_hint(void)
 {
     sdr_service_get_status(&snapshot);
     if (snapshot.recording)
-        return ui_tr("IQ recording: stop recording in Receiver before Tx / PTT.");
+        return ui_tr("IQ recording: stop it in the IQ record app before Tx / PTT.");
     if(snapshot.record_saving)
         return ui_tr("SD capture: wait for file finalization before Tx / PTT.");
     if(snapshot.replaying)
-        return ui_tr("SD IQ replay: stop playback in Receiver before Tx / PTT.");
+        return ui_tr("SD IQ replay: stop it in the IQ record app before Tx / PTT.");
     if(snapshot.replay_source)
         return ui_tr("SD replay ended. Apply receiver settings to return to live RF; Tx / PTT uses line audio.");
     if (snapshot.config.enabled) {
@@ -955,8 +1027,6 @@ static void render_aircraft(void)
     if (map_auto)
         sdr_map_fit(&map_view, cw, ch, aircraft_snapshot, aircraft_count);
     const map_tiles_state_t tiles = map_tiles_draw(map_pixels, cw, ch, &map_view);
-    if (!lv_obj_has_flag(network_panel, LV_OBJ_FLAG_HIDDEN))
-        network_status();
     double meters = sdr_map_meters_per_pixel(&map_view) * 80;
     ui_label_set_text_fmt(map_scale, meters >= 1000 ? "%.1f km  %s" : "%.0f m  %s",
                           meters >= 1000 ? meters / 1000 : meters, map_tiles_attribution());
@@ -1117,10 +1187,10 @@ void sdr_display_render(const display_state_t *state)
         content_get_status(&content);
         if (state->content_type == CONTENT_AUDIO)
             ui_label_set_text_fmt(
-                text, ui_tr("Codec2 700C\nDecoded: %lu frames\nCRC errors: %lu\n\nOpen Modem / Codec2 for voice controls."),
+                text, ui_tr("Codec2 700C\nDecoded: %lu frames\nCRC errors: %lu\n\nOpen the PSK Modem app for voice controls."),
                 (unsigned long)content.decoded_frames, (unsigned long)content.voice_crc_errors);
         else
-            ui_label_set_text_fmt(text, ui_tr("Image / %lu of 96 rows\n\nOpen Modem / Codec2 to view the image."),
+            ui_label_set_text_fmt(text, ui_tr("Image / %lu of 96 rows\n\nOpen the PSK Modem app to view the image."),
                                   (unsigned long)content.image_rows);
     }
     else

@@ -7,7 +7,7 @@
 | 层 | 模块 | 规则 |
 | --- | --- | --- |
 | 组装 | `app_main` | 初始化顺序与任务启动，不含逻辑 |
-| 前端 | `modem_ui` `ui` `display` `sdr_display` `sdr_serial` `web_server` `modem_web` `sdr_web` `sdr_audio_wifi` `ota_update` | 把用户输入变成命令，渲染状态快照 |
+| 前端 | `modem_ui` `ui` `display` `sdr_display` `ui_home` `sdr_serial` `web_server` `modem_web` `sdr_web` `sdr_audio_wifi` `ota_update` | 把用户输入变成命令，渲染状态快照 |
 | 服务 | `modem_session` `modem_tx` `content_service` `sdr_service` `transport` | 持有状态与实时任务 |
 | 契约 | `control.h` `modem_status` `waterfall_feed` | 前端与调制解调之间仅有的通道 |
 | DSP 与协议 | `dsp` `sdr_demod` `sdr_ook` `sdr_scan` `adsb` `psk_*` `rsid` `voice_*` `modem_image` | 不持有 RTOS 资源，多数可在主机上构建和测试 |

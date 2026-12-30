@@ -14,6 +14,7 @@
 #include "sdr_service.h"
 #include "ui_theme.h"
 #include "ui_i18n.h"
+#include "ui_home.h"
 
 static const char *TAG = "display";
 static lv_obj_t *s_ptt_button, *s_brand, *s_input_hint;
@@ -181,6 +182,7 @@ esp_err_t display_init(void)
     if (bsp_display_lock(0)) {
         build_ui(disp);
         sdr_display_init(disp);
+        ui_home_init(disp);
         bsp_display_unlock();
     }
     bsp_display_backlight_on();
@@ -383,6 +385,7 @@ static void build_ui(lv_display_t *disp)
     lv_obj_set_style_text_color(screen, lv_color_hex(0xE8EEF2), LV_PART_MAIN);
 
     ui_theme_screen(screen, UI_MODEM);
+    ui_theme_title(UI_MODEM, ui_app_name(UI_APP_MODEM));
     lv_obj_t *controls = make_panel(screen, scale_x(20), scale_y(BODY_PANEL_Y),
                                     scale_x(224), scale_y(BODY_PANEL_HEIGHT));
     make_label(controls, ui_tr("Direction"), scale_x(16), scale_y(20), scale_x(192), &ui_font_14, lv_color_hex(UI_MUTED));

@@ -245,7 +245,7 @@ static void tap_frequency_key(unsigned row, unsigned col)
 
 static void test_frequency_keyboard(void)
 {
-    sdr_display_open();select_option(mode,SDR_WFM);
+    ui_theme_open(UI_RECEIVER);select_option(mode,SDR_WFM);
     mock_sdr.config.frequency_hz=mock_sdr.active_frequency_hz=106200000;
     ++mock_sdr.view_generation;++mock_sdr.generation;
     sdr_display_render(&state);pump();
@@ -276,7 +276,7 @@ static void test_frequency_keyboard(void)
     select_option(mode,SDR_OOK);assert(lv_obj_has_flag(keyboard,LV_OBJ_FLAG_HIDDEN));
     open_frequency_keyboard(freq);screenshot("lcd-sdr-keypad-subghz.ppm");
     ui_theme_open(UI_MODEM);pump();assert(!lv_keyboard_get_textarea(keyboard));
-    sdr_display_open();assert(lv_obj_has_flag(keyboard,LV_OBJ_FLAG_HIDDEN));
+    ui_theme_open(UI_RECEIVER);assert(lv_obj_has_flag(keyboard,LV_OBJ_FLAG_HIDDEN));
     puts("PASS compact frequency keypad: real numeric/decimal/backspace/clear/done/hide taps; no early tune; all fields in bounds and visible; mode/page dismissal");
 }
 
@@ -287,7 +287,7 @@ static void test_waterfall_tuning(void)
         .frequency_hz=100000000,.converter_hz=125000000,.volume=35,.scan_start_hz=88000000,.scan_stop_hz=108000000};
     mock_sdr.active_frequency_hz=100000000;mock_sdr.sample_rate_hz=288000;mock_sdr.streaming=true;
     mock_sdr.view_generation=100; ++mock_sdr.generation;
-    sdr_display_open();sdr_display_render(&state);pump();
+    ui_theme_open(UI_RECEIVER);sdr_display_render(&state);pump();
     assert(!lv_obj_has_flag(rf_cursor,LV_OBJ_FLAG_HIDDEN));
     unsigned calls=mock_configure_calls;
     touch_plot(canvas,0,LV_INDEV_STATE_PRESSED);
@@ -337,7 +337,7 @@ static void test_waterfall_tuning(void)
     touch_plot(canvas,cw/4,LV_INDEV_STATE_PRESSED);
     ui_theme_open(UI_MODEM);display_render(&state,&spectrum);
     touch_plot(canvas,cw/4,LV_INDEV_STATE_RELEASED);
-    assert(mock_configure_calls==calls && !rf_dragging);sdr_display_open();
+    assert(mock_configure_calls==calls && !rf_dragging);ui_theme_open(UI_RECEIVER);
 
     /* Scan hopping does not change the sweep's click-to-frequency scale. */
     mock_sdr.config.mode=SDR_SCANNER;mock_sdr.config.enabled=false;
@@ -367,7 +367,7 @@ static void test_waterfall_tuning(void)
     touch_plot(s_waterfall_canvas,s_waterfall_w+40,LV_INDEV_STATE_RELEASED);
     assert(display_take_tone_selection(&tone) && tone==3500);
     touch_plot(s_waterfall_canvas,s_waterfall_w/2,LV_INDEV_STATE_PRESSED);
-    sdr_display_open();display_render(&state,&spectrum);
+    ui_theme_open(UI_RECEIVER);display_render(&state,&spectrum);
     touch_plot(s_waterfall_canvas,s_waterfall_w/2,LV_INDEV_STATE_RELEASED);
     assert(!display_take_tone_selection(&tone) && !s_tone_dragging);ui_theme_open(UI_MODEM);
     touch_plot(s_waterfall_canvas,s_waterfall_w/2,LV_INDEV_STATE_PRESSED);
@@ -446,6 +446,101 @@ static void test_modem_input_selector(void)
     puts("PASS modem input selector: real pointer selection/re-selection, no apply button, open-menu stability, service rejection feedback, TX/SD disabled, external state sync");
 }
 
+/* Boot animation first, then the launcher takes over by itself. */
+static lv_obj_t *check_boot_animation(void)
+{
+    lv_obj_t *splash = lv_screen_active();
+    for (int i = 0; i < 6; ++i) pump();
+    assert(lv_screen_active() == splash);
+    screenshot("lcd-boot.ppm");
+    for (int i = 0; i < 25; ++i) pump();
+    lv_obj_t *home = lv_screen_active();
+    assert(home != splash);
+    ui_theme_open(UI_HOME);
+    assert(lv_screen_active() == home);
+    puts("PASS boot animation: splash shows first, then fades to the launcher");
+    return home;
+}
+
+static void tap_app(ui_app_t target)
+{
+    tap_at(20 + (int)(target % 4) * 251 + 115, 52 + (int)(target / 4) * 172 + 79);
+}
+
+static void tap_home(lv_obj_t *home)
+{
+    tap_at(86, 34);
+    for (int i = 0; i < 3; ++i) pump();
+    assert(lv_screen_active() == home);
+}
+
+static void test_launcher(lv_obj_t *home)
+{
+    mock_sdr = (sdr_status_t){.streaming = true, .sample_rate_hz = 288000};
+    mock_sdr.config = (sdr_config_t){.monitor = true, .mode = SDR_WFM, .frontend = SDR_TUNER,
+        .frequency_hz = 106200000, .converter_hz = 125000000, .volume = 35,
+        .scan_start_hz = 88000000, .scan_stop_hz = 108000000};
+    snprintf(mock_sdr.usb_status, sizeof(mock_sdr.usb_status), "USB receiver not connected");
+    mock_uplink = (net_uplink_status_t){0};
+    ui_theme_open(UI_HOME);
+    for (int i = 0; i < 3; ++i) pump();
+    screenshot("lcd-home.ppm");
+
+    static const struct { ui_app_t app; sdr_mode_t mode; const char *file; } radios[] = {
+        {UI_APP_FM, SDR_WFM, "lcd-app-fm.ppm"}, {UI_APP_AIRBAND, SDR_AM, "lcd-app-airband.ppm"},
+        {UI_APP_NFM, SDR_NFM, "lcd-app-nfm.ppm"}, {UI_APP_SSB, SDR_USB, "lcd-app-ssb.ppm"},
+        {UI_APP_SPECTRUM, SDR_WATERFALL, "lcd-app-spectrum.ppm"}, {UI_APP_SCAN, SDR_SCANNER, "lcd-app-scan.ppm"},
+        {UI_APP_ADSB, SDR_ADSB, "lcd-app-adsb.ppm"}, {UI_APP_REMOTE, SDR_OOK, "lcd-app-remote.ppm"},
+        {UI_APP_IQ, SDR_RECORD, "lcd-app-iq.ppm"}};
+    for (unsigned n = 0; n < sizeof(radios) / sizeof(radios[0]); ++n) {
+        tap_app(radios[n].app);
+        assert(lv_screen_active() == screen);
+        assert(mock_sdr.config.enabled && mock_sdr.config.mode == radios[n].mode);
+        mock_sdr.active_frequency_hz = mock_sdr.config.frequency_hz;
+        ++mock_sdr.waterfall_sequence;
+        sdr_display_render(&state);
+        screenshot(radios[n].file);
+        ui_app_t running;
+        assert(sdr_display_running_app(&running, NULL) && running == radios[n].app);
+        tap_home(home);
+    }
+
+    /* Leaving an app keeps it receiving; reopening it keeps the tuning. */
+    tap_app(UI_APP_FM);
+    mock_sdr.config.frequency_hz = mock_sdr.active_frequency_hz = 99500000;
+    ++mock_sdr.generation;
+    sdr_display_render(&state);
+    tap_home(home);
+    unsigned calls = mock_configure_calls;
+    tap_app(UI_APP_FM);
+    assert(mock_configure_calls == calls && mock_sdr.config.frequency_hz == 99500000);
+    tap_home(home);
+    screenshot("lcd-home-running.ppm");
+    tap_app(UI_APP_AIRBAND); tap_home(home);
+    tap_app(UI_APP_FM); tap_home(home);
+    assert(mock_sdr.config.frequency_hz == 99500000);
+
+    mock_sdr.recording = true;
+    calls = mock_configure_calls;
+    tap_app(UI_APP_AIRBAND);
+    assert(lv_screen_active() == home && mock_configure_calls == calls);
+    screenshot("lcd-home-blocked.ppm");
+    mock_sdr.recording = false;
+
+    tap_app(UI_APP_MODEM);
+    assert(lv_screen_active() == lv_obj_get_screen(s_role_dropdown) && mock_configure_calls == calls);
+    display_render(&state, &spectrum);
+    screenshot("lcd-app-modem.ppm");
+    tap_home(home);
+    tap_app(UI_APP_NETWORK);
+    assert(lv_screen_active() == net_screen);
+    screenshot("lcd-app-network.ppm");
+    network_close();
+    for (int i = 0; i < 3; ++i) pump();
+    assert(lv_screen_active() == home);
+    puts("PASS launcher: all 11 apps open and return home, tuning kept, running app continues, recording interlock");
+}
+
 int main(void)
 {
     /* Verify the added 3-4 kHz span contains real FFT data, not just new labels. */
@@ -459,7 +554,10 @@ int main(void)
     assert(abs(spectrum.peak_hz - 3500) <= 2 && spectrum.bins[3500] > 0);
     printf("PASS: extended spectrum detects 3500 Hz (peak %d Hz)\n", spectrum.peak_hz);
     assert(display_init() == ESP_OK);
-    lv_screen_load(modem_screen);
+    lv_obj_t *home = check_boot_animation();
+    ui_theme_open(UI_MODEM);
+    lv_obj_t *modem_screen = lv_screen_active();
+    assert(modem_screen == lv_obj_get_screen(s_role_dropdown));
     state.rx_tone_hz = state.tx_tone_hz = 2000;
     spectrum.peak_hz = 2000;
     spectrum.peak_dbfs = -18;
@@ -562,7 +660,7 @@ int main(void)
     snprintf(mock_sdr.usb_status,sizeof(mock_sdr.usb_status),"HOST TEST IQ");
     state.content_type=CONTENT_TEXT;state.selected_psk_mode=PSK_MODE_PSK125R;
     snprintf(state.text,sizeof(state.text),"CQ CQ de SDR\nPSK125R decoded from USB IQ.\nCodec2 voice remains available in the modem page.");
-    sdr_display_open();dirty=false;
+    ui_theme_open(UI_RECEIVER);dirty=false;
     for(unsigned row=0;row<300;row++){
         for(unsigned n=0;n<SDR_FFT_BINS;n++) mock_sdr.fft[n]=(uint8_t)(12+(n*19+row*7)%14+180*exp(-pow(((int)n-258)/3.0,2))+95*exp(-pow(((int)n-380)/7.0,2)));
         ++mock_sdr.waterfall_sequence;sdr_display_render(&state);
@@ -617,16 +715,16 @@ int main(void)
     sdr_display_render(&state);assert(map_view.zoom>=9&&map_view.zoom<=11);screenshot("lcd-sdr-map-tiles.ppm");
     /* Network panel: reject a short password, then save and close. */
     lv_obj_send_event(network_button,LV_EVENT_CLICKED,NULL);
-    assert(!lv_obj_has_flag(network_panel,LV_OBJ_FLAG_HIDDEN)&&!lv_obj_has_flag(network_keys,LV_OBJ_FLAG_HIDDEN));
+    assert(lv_screen_active()==net_screen&&lv_obj_get_screen(network_keys)==net_screen);
     lv_obj_t *connect=lv_obj_get_child(network_panel,6);
     lv_obj_send_event(connect,LV_EVENT_CLICKED,NULL);assert(!mock_uplink_sets);
     lv_textarea_set_text(network_ssid,"Test hotspot");lv_textarea_set_text(network_password,"short");
     lv_obj_send_event(connect,LV_EVENT_CLICKED,NULL);
-    assert(!mock_uplink_sets&&!lv_obj_has_flag(network_panel,LV_OBJ_FLAG_HIDDEN));
+    assert(!mock_uplink_sets&&lv_screen_active()==net_screen);
     lv_textarea_set_text(network_password,"long enough");screenshot("lcd-sdr-map-network.ppm");
     lv_obj_send_event(connect,LV_EVENT_CLICKED,NULL);
     assert(mock_uplink_sets==1&&!strcmp(mock_uplink.ssid,"Test hotspot"));
-    assert(lv_obj_has_flag(network_panel,LV_OBJ_FLAG_HIDDEN)&&lv_obj_has_flag(network_keys,LV_OBJ_FLAG_HIDDEN));
+    assert(lv_screen_active()==screen);
     /* A phone pairing over Bluetooth: the passkey shows above any page. */
     mock_passkey=4207;for(int i=0;i<20;++i){lv_tick_inc(40);lv_timer_handler();}
     assert(!lv_obj_has_flag(passkey_box,LV_OBJ_FLAG_HIDDEN));
@@ -684,7 +782,8 @@ int main(void)
     show_advanced(NULL);screenshot("lcd-sdr-settings.ppm");close_advanced(NULL);
     puts("PASS Sub-GHz UI: pulse receiver, no duplicate shortcuts, top-level spectrum/NFM/IQ/scan preserve frequency and remain selected, preset mode synchronization");
     select_option(mode,SDR_RECORD);assert(app==3);
-    assert(!lv_obj_has_flag(mode,LV_OBJ_FLAG_HIDDEN));
+    assert(lv_obj_has_flag(mode,LV_OBJ_FLAG_HIDDEN));
+    assert(!lv_obj_has_flag(variant,LV_OBJ_FLAG_HIDDEN)&&lv_dropdown_get_selected(variant)==0);
     lv_textarea_set_text(freq,"89.8");apply(NULL);
     mock_sdr.streaming=true;mock_sdr.active_frequency_hz=89800000;
     mock_sdr.record_ready=mock_sdr.record_saved=mock_sdr.store_available=true;mock_sdr.record_bytes=5760000;
@@ -720,20 +819,25 @@ int main(void)
     assert(!mock_sdr.config.monitor); /* Explicit user mute remains available. */
     select_option(mode,SDR_AM);apply(NULL);assert(mock_sdr.config.monitor&&mock_sdr.config.enabled);
     select_option(mode,SDR_NFM);apply(NULL);assert(mock_sdr.config.monitor&&mock_sdr.config.enabled);
-    /* A single selector stays available in every workspace, including replay.
-     * A mode selection is applied without a second Apply click. */
+    /* Every workspace, including replay, follows the internal mode. A mode
+     * selection is applied without a second Apply click. */
     assert(lv_dropdown_get_option_count(mode)==SDR_MODE_COUNT+1);
     for(unsigned m=0;m<SDR_MODE_COUNT;++m){
-        select_option(mode,m);assert(!lv_obj_has_flag(mode,LV_OBJ_FLAG_HIDDEN));
+        select_option(mode,m);assert(lv_obj_has_flag(mode,LV_OBJ_FLAG_HIDDEN));
+        const bool choice=m==SDR_USB||m==SDR_LSB||m==SDR_RECORD;
+        assert(lv_obj_has_flag(variant,LV_OBJ_FLAG_HIDDEN)!=choice);
         assert(!dirty);assert(mock_sdr.config.mode==m || m==SDR_OOK);
     }
     select_option(mode,SDR_MODE_COUNT);assert(replay_page);
-    assert(!lv_obj_has_flag(mode,LV_OBJ_FLAG_HIDDEN));
+    assert(lv_dropdown_get_selected(variant)==1);
+    select_option(variant,0);assert(!replay_page&&mock_sdr.config.mode==SDR_RECORD);
+    select_option(mode,SDR_USB);select_option(variant,1);assert(mock_sdr.config.mode==SDR_LSB);
+    select_option(variant,0);assert(mock_sdr.config.mode==SDR_USB);
     select_option(mode,SDR_RECORD);mock_sdr.recording=true;
     select_option(mode,SDR_WFM);assert(mock_sdr.config.mode==SDR_RECORD);
     assert(strstr(lv_label_get_text(error_label),"停止录制"));mock_sdr.recording=false;
     select_option(mode,SDR_WFM);
-    puts("PASS unified mode UI: single selector, automatic apply, SD replay and recording interlock");
+    puts("PASS per-app mode UI: variant selector, automatic apply, SD replay and recording interlock");
     puts("PASS audio mode UI: IQ/replay -> WFM/AM/NFM restores output, explicit mute is preserved");
     select_option(mode,SDR_SCANNER);
     assert(lv_obj_get_parent(scan_controls)==screen&&lv_obj_has_flag(freq_box,LV_OBJ_FLAG_HIDDEN));
@@ -773,16 +877,17 @@ int main(void)
     assert(display_take_role_selection(&role)&&role==0);
     state.display_role=0;mock_sdr.tx_busy=false;display_render(&state,&spectrum);
     assert(!mock_sdr.config.enabled);
-    sdr_display_open();sdr_display_render(&state);
-    assert(!lv_obj_has_state(enabled,LV_STATE_CHECKED));
+    ui_theme_open(UI_RECEIVER);sdr_display_render(&state);
+    assert(!mock_sdr.config.enabled); /* Looking at a page does not start RF. */
     mock_sdr.config.enabled=true;mock_sdr.recording=true;++mock_sdr.generation;
     ui_theme_open(UI_MODEM);display_render(&state,&spectrum);
-    assert(strstr(lv_label_get_text(s_input_hint),"停止录制后再使用 Tx / PTT"));
+    assert(strstr(lv_label_get_text(s_input_hint),"请先在“IQ 录放”应用中停止"));
     screenshot("lcd-modem-recording-block.ppm");
     puts("PASS modem input UI: navigation preserves RF, Tx hint/state, return to line Rx, recording warning");
     puts("PASS SDR UI: navigation, HF validation, mode presets, direct decode and ADS-B controls");
     test_waterfall_tuning();
     test_frequency_keyboard();
     test_modem_input_selector();
+    test_launcher(home);
     return 0;
 }

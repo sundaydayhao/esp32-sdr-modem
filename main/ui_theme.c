@@ -39,7 +39,7 @@ uint8_t ui_theme_signal_level(uint8_t value, uint8_t floor)
     int delta = (int)value - floor;
     return delta <= 0 ? 0 : delta >= 73 ? 255 : (uint8_t)(delta * 255 / 73);
 }
-static lv_obj_t *pages[UI_PAGE_COUNT];
+static lv_obj_t *pages[UI_PAGE_COUNT], *titles[UI_PAGE_COUNT];
 static void navigate(lv_event_t *e)
 {
     ui_theme_open((ui_page_t)(uintptr_t)lv_event_get_user_data(e));
@@ -112,6 +112,11 @@ lv_obj_t *ui_theme_frequency_cursor(lv_obj_t *parent, int height)
     lv_obj_set_style_outline_opa(cursor, LV_OPA_COVER, 0);
     return cursor;
 }
+void ui_theme_title(ui_page_t page, const char *title)
+{
+    if (page < UI_PAGE_COUNT && titles[page])
+        ui_label_set_text(titles[page], title);
+}
 void ui_theme_screen(lv_obj_t *screen, ui_page_t page)
 {
     pages[page] = screen;
@@ -119,22 +124,20 @@ void ui_theme_screen(lv_obj_t *screen, ui_page_t page)
     lv_obj_set_style_bg_color(screen, lv_color_hex(UI_BG), 0);
     lv_obj_set_style_text_color(screen, lv_color_hex(UI_TEXT), 0);
     lv_obj_set_style_text_font(screen, &ui_font_18, 0);
+    if (page == UI_HOME)
+        return;
     lv_obj_t *bar = lv_obj_create(screen);
     ui_theme_card(bar);
     lv_obj_set_size(bar, 1024, 68);
     lv_obj_set_style_radius(bar, 0, 0);
     lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
-    ui_theme_label(bar, ui_tr("SDR STUDIO"), 24, 14, 235, &ui_font_26, UI_TEXT);
-    const char *names[] = {"RTL-SDR", "PSK Modem"};
-    for (unsigned n = 0; n < UI_PAGE_COUNT; n++)
-    {
-        lv_obj_t *b = lv_button_create(bar);
-        lv_obj_set_pos(b, 322 + n * 214, 12);
-        lv_obj_set_size(b, 202, 44);
-        ui_theme_button(b, n == page);
-        lv_obj_t *t = lv_label_create(b);
-        ui_label_set_text(t, names[n]);
-        lv_obj_center(t);
-        lv_obj_add_event_cb(b, navigate, LV_EVENT_CLICKED, (void *)(uintptr_t)n);
-    }
+    lv_obj_t *back = lv_button_create(bar);
+    lv_obj_set_pos(back, 20, 12);
+    lv_obj_set_size(back, 132, 44);
+    ui_theme_button(back, false);
+    lv_obj_t *t = lv_label_create(back);
+    lv_label_set_text_fmt(t, LV_SYMBOL_HOME "  %s", ui_tr("Home"));
+    lv_obj_center(t);
+    lv_obj_add_event_cb(back, navigate, LV_EVENT_CLICKED, (void *)(uintptr_t)UI_HOME);
+    titles[page] = ui_theme_label(bar, "", 176, 18, 600, &ui_font_26, UI_TEXT);
 }

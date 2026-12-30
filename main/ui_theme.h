@@ -1,7 +1,7 @@
 #pragma once
 #include "lvgl.h"
 
-/* Both LCD workspaces share these tokens, widgets and navigation. */
+/* Every LCD screen shares these tokens, widgets and navigation. */
 #define UI_BG 0x0B111B
 #define UI_PANEL 0x131E2C
 #define UI_EDGE 0x26364A
@@ -11,11 +11,15 @@
 #define UI_BLUE 0x70B7FF
 typedef enum
 {
+    UI_HOME,
     UI_RECEIVER,
     UI_MODEM,
+    UI_NETWORK,
     UI_PAGE_COUNT
 } ui_page_t;
+/* App screens get a header with a home button and a title. */
 void ui_theme_screen(lv_obj_t *screen, ui_page_t page);
+void ui_theme_title(ui_page_t page, const char *title);
 void ui_theme_open(ui_page_t page);
 void ui_theme_control(lv_obj_t *obj);
 void ui_theme_card(lv_obj_t *obj);

@@ -23,7 +23,7 @@ inc += 'static const char *const ui_strings[][2]={\n'
 inc += ''.join('    {'+quote(k)+','+quote(v)+'},\n' for k,v in translations.items())+'};\n'
 (ROOT/'main/ui_strings.inc').write_text(inc,encoding='utf-8')
 chars = set(''.join(translations.values()))
-for name in ['sdr_display.c','display.c','ui_theme.c']:
+for name in ['sdr_display.c','display.c','ui_theme.c','ui_home.c']:
     chars.update((ROOT/'main'/name).read_text(encoding='utf-8'))
 chars = ''.join(sorted(c for c in chars if ord(c)>126))
 converter=ROOT/'build/font-tools/node_modules/lv_font_conv/lv_font_conv.js'

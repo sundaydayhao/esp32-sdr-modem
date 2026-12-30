@@ -12,7 +12,9 @@
 
 RTL-SDR 只能接收。发射走板载音频接口，需接外部电台。
 
-![接收机页面](docs/screenshots/lcd-native-fm.png)
+![主页](docs/screenshots/lcd-home.png)
+
+![FM 广播应用](docs/screenshots/lcd-native-fm.png)
 
 ## 快速开始
 

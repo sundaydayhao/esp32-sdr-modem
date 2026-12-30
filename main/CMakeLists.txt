@@ -10,7 +10,7 @@ idf_component_register(
         "audio_decim.c"
         "audio_input.c"
         "display.c"
-        "ui_theme.c"
+        "ui_theme.c" "ui_home.c"
         "ui_i18n.c" "ui_font_14.c" "ui_font_18.c" "ui_font_26.c"
         "sdr_presets.c"
         "sdr_map.c"
