@@ -29,7 +29,7 @@
 上传方式：手机应用“连接设备 → 固件升级”，选择 `esp32_sdr_modem.bin`；或
 
 ```
-python tools/ota_upload.py 192.168.4.1 build/esp32_sdr_modem.bin
+python tools/ota_upload.py 192.168.4.1 build-sdr/esp32_sdr_modem.bin
 ```
 
 首次启用需要用 USB 完整烧录一次（bootloader 要带回退功能）。
