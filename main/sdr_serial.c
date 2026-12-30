@@ -61,6 +61,7 @@ static void status(const sdr_status_t *s)
     NUM("fft_peak", peak); NUM("fft_mean", total / SDR_FFT_BINS); NUM("fft_bin", bin);
     NUM("ook_frames",s->ook_frames);NUM("ook_pulses",s->ook_pulses);NUM("ook_age_ms",s->ook_age_ms);
     cJSON_AddStringToObject(j,"pulses",s->pulses_text);
+    NUM("message_count",s->message_count);cJSON_AddStringToObject(j,"messages",s->messages_text);
 #undef NUM
     char *text = cJSON_PrintUnformatted(j);
     if (text) { printf("[sdr] %s\n", text); free(text); }
@@ -109,7 +110,7 @@ bool sdr_serial_command(const char *command)
     sdr_service_get_status(s);
     sdr_config_t c = s->config;
     uint32_t volume, preset;
-    char error[256] = "SDR STATUS|PRESET <0..4>|FM/NFM/CW/DSB/SAM/IQ <Hz>|SCAN <Hz> <Hz>|CAPTURE|STOPCAP|IQDUMP|SDREFRESH|FILES|PLAY <index> <mode>|STOPPLAY|ADSB|OFF|ON|VOL <0..100>|GAIN <0..496, 0=auto>|PPM <-200..200>|AIRCRAFT|USBRESET|PAIR [RESET]|WIFI [<ssid> [password] | OFF]";
+    char error[256] = "SDR STATUS|PRESET <0..4>|FM/NFM/CW/DSB/SAM/DRM/IQ <Hz>|AIS|LBJ [Hz]|SCAN <Hz> <Hz>|CAPTURE|STOPCAP|IQDUMP|SDREFRESH|FILES|PLAY <index> <mode>|STOPPLAY|ADSB|OFF|ON|VOL <0..100>|GAIN <0..496, 0=auto>|PPM <-200..200>|AIRCRAFT|USBRESET|PAIR [RESET]|WIFI [<ssid> [password] | OFF]";
     bool configure = false;
     if (!*arg || !strcasecmp(arg, "STATUS")) status(s);
     else if (!strcasecmp(arg, "INPUT LINE") || !strcasecmp(arg, "INPUT RTL")) {
@@ -137,8 +138,15 @@ bool sdr_serial_command(const char *command)
     }
     else if((!strncasecmp(arg,"CW ",3)&&number(arg+3,&c.frequency_hz)&&(c.mode=SDR_CW,true))||
             (!strncasecmp(arg,"DSB ",4)&&number(arg+4,&c.frequency_hz)&&(c.mode=SDR_DSB,true))||
-            (!strncasecmp(arg,"SAM ",4)&&number(arg+4,&c.frequency_hz)&&(c.mode=SDR_SAM,true))){
+            (!strncasecmp(arg,"SAM ",4)&&number(arg+4,&c.frequency_hz)&&(c.mode=SDR_SAM,true))||
+            (!strncasecmp(arg,"DRM ",4)&&number(arg+4,&c.frequency_hz)&&(c.mode=SDR_DRM,true))){
         c.enabled=true;c.decode=false;c.monitor=true;configure=true;
+    }
+    else if(!strcasecmp(arg,"AIS")||(!strncasecmp(arg,"LBJ",3)&&(!arg[3]||arg[3]==' '))){
+        bool ais=!strcasecmp(arg,"AIS");
+        c.mode=ais?SDR_AIS:SDR_LBJ;c.frequency_hz=ais?SDR_AIS_FREQUENCY_HZ:SDR_LBJ_FREQUENCY_HZ;
+        if(!ais&&arg[3]&&!number(arg+4,&c.frequency_hz))printf("[sdr-error] LBJ [Hz]\n");
+        else{c.frontend=SDR_TUNER;c.enabled=true;c.decode=c.monitor=false;configure=true;}
     }
     else if(!strcasecmp(arg,"IQDUMP"))dump_iq();
     else if(!strcasecmp(arg,"CAPTURE")){

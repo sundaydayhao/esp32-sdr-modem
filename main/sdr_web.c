@@ -109,6 +109,7 @@ static esp_err_t status(httpd_req_t *req)
     cJSON_AddNumberToObject(j,"wifi_audio_errors",s->wifi_audio_errors);
     cJSON_AddNumberToObject(j, "sequence", s->waterfall_sequence); cJSON_AddNumberToObject(j, "adsb_messages", (double)s->adsb_messages);
     cJSON_AddStringToObject(j, "aircraft", s->aircraft_text); cJSON_AddStringToObject(j, "pulses", s->pulses_text);
+    cJSON_AddStringToObject(j, "messages", s->messages_text); cJSON_AddNumberToObject(j, "message_count", s->message_count);
     cJSON_AddNumberToObject(j, "ook_frames", s->ook_frames); cJSON_AddBoolToObject(j, "recording", s->recording);
     cJSON_AddNumberToObject(j,"ook_pulses",s->ook_pulses);cJSON_AddNumberToObject(j,"ook_age_ms",s->ook_age_ms);
     cJSON_AddBoolToObject(j, "record_ready", s->record_ready); cJSON_AddNumberToObject(j, "record_bytes", s->record_bytes);

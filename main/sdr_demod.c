@@ -15,6 +15,7 @@
 #define AGC_MAX_GAIN 200.0f
 #define AGC_RELEASE_S 0.5f
 #define CW_HALF_WIDTH_HZ 300
+#define DRM_HALF_WIDTH_HZ 5500
 /* Second-order carrier loop, about 100 Hz natural frequency at 48 kS/s. The
  * frequency term is limited to the +/-2 kHz capture range. */
 #define LOOP_ALPHA 0.0185f
@@ -48,7 +49,7 @@ bool sdr_demod_init(sdr_demod_t *d, sdr_mode_t mode, sdr_pcm_cb_t cb, void *cont
     }
     for (unsigned k = 0; k < SDR_WFM_TAPS; ++k) d->chan_taps[k] /= sum;
     /* This lowpass is also the AM/NFM channel filter. */
-    float cutoff = mode == SDR_WFM ? 16000 : mode == SDR_NFM ? 10000 : mode == SDR_AM || mode == SDR_SAM ? 8000 : mode == SDR_DSB ? 6000 : 14000;
+    float cutoff = mode == SDR_WFM ? 16000 : mode == SDR_NFM ? 10000 : mode == SDR_AM || mode == SDR_SAM ? 8000 : mode == SDR_DSB || mode == SDR_DRM ? 6000 : 14000;
     sum = 0;
     for (unsigned k = 0; k < SDR_DECIM_TAPS; ++k) {
         d->taps[k] = lowpass(k, SDR_DECIM_TAPS, cutoff, SDR_IQ_RATE);
@@ -62,8 +63,10 @@ bool sdr_demod_init(sdr_demod_t *d, sdr_mode_t mode, sdr_pcm_cb_t cb, void *cont
         d->band_i[k] = h * cosf(angle); d->band_q[k] = h * sinf(angle);
         /* CW reuses the taps as a plain lowpass on I and Q. */
         if (mode == SDR_CW) d->band_i[k] = lowpass(k, SDR_SSB_TAPS, CW_HALF_WIDTH_HZ, SDR_AUDIO_RATE);
+        if (mode == SDR_DRM) d->band_i[k] = lowpass(k, SDR_SSB_TAPS, DRM_HALF_WIDTH_HZ, SDR_AUDIO_RATE);
     }
     if (mode == SDR_CW) d->osc_step = 2 * PI * SDR_CW_PITCH_HZ / SDR_AUDIO_RATE;
+    if (mode == SDR_DRM) d->osc_step = 2 * PI * SDR_DRM_IF_HZ / SDR_AUDIO_RATE;
     return true;
 }
 /* Stores a sample in a mirrored delay line and returns the new write position,
@@ -82,14 +85,16 @@ static float wrap_phase(float phase)
     else if (phase < -PI) phase += 2 * PI;
     return phase;
 }
-/* The tuner sits SDR_CW_PITCH_HZ below the dial, so the dial carrier arrives
- * at that offset, clear of the ADC DC term. */
-static float cw_audio(sdr_demod_t *d, float i, float q)
+/* Filters around 0 Hz and beats the result up to a real intermediate
+ * frequency. CW is first moved down from its tuning offset (the tuner sits
+ * SDR_CW_PITCH_HZ below the dial, clear of the ADC DC term); DRM leaves its DC
+ * carrier unused and needs no offset. */
+static float if_audio(sdr_demod_t *d, float i, float q)
 {
-    /* Move it to 0 Hz for the narrow filter, then beat it back to the pitch. */
     float c = cosf(d->osc_phase), s = sinf(d->osc_phase);
+    bool cw = d->mode == SDR_CW;
     d->side_pos = push_mirrored(d->side_i, d->side_q, d->side_pos, SDR_SSB_TAPS,
-                                i * c + q * s, q * c - i * s);
+                                cw ? i * c + q * s : i, cw ? q * c - i * s : q);
     d->osc_phase = wrap_phase(d->osc_phase + d->osc_step);
     i = dsp_dotprod(d->side_i + d->side_pos, d->band_i, SDR_SSB_TAPS);
     q = dsp_dotprod(d->side_q + d->side_pos, d->band_i, SDR_SSB_TAPS);
@@ -130,7 +135,7 @@ static void sample(sdr_demod_t *d, uint8_t raw_i, uint8_t raw_q)
         audio = 2 * (dsp_dotprod(d->side_i + d->side_pos, d->band_i, SDR_SSB_TAPS) -
                      dsp_dotprod(d->side_q + d->side_pos, d->band_q, SDR_SSB_TAPS));
     } else if (d->mode == SDR_AM) audio = sqrtf(i * i + q * q);
-    else if (d->mode == SDR_CW) audio = cw_audio(d, i, q);
+    else if (d->mode == SDR_CW || d->mode == SDR_DRM) audio = if_audio(d, i, q);
     else if (d->mode == SDR_DSB || d->mode == SDR_SAM) audio = coherent_audio(d, i, q);
     else if (d->mode == SDR_NFM) {
         audio = phase_angle(q * d->previous_i - i * d->previous_q,

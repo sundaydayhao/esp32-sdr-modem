@@ -18,6 +18,8 @@ static const app_info_t apps[UI_APP_COUNT] = {
     {"Spectrum", "Live waterfall", LV_SYMBOL_BARS, 0x8A63D2},
     {"Band scan", "Find signals", LV_SYMBOL_LOOP, 0x1E9BA8},
     {"ADS-B aircraft", "1090 MHz map", LV_SYMBOL_GPS, 0x3767C9},
+    {"AIS ships", "162 MHz", "AIS", 0x1F7A8C},
+    {"LBJ trains", "821.2375 MHz", "LBJ", 0xA8553A},
     {"Remote signals", "Sub-GHz pulses", "OOK", 0xB54C82},
     {"IQ record", "SD capture / replay", LV_SYMBOL_SD_CARD, 0x6E7F96},
     {"PSK Modem", "Text / image / voice", LV_SYMBOL_KEYBOARD, 0x0F9D8A},
@@ -95,8 +97,8 @@ static void create_home(void)
     lv_obj_set_style_text_align(radio_label, LV_TEXT_ALIGN_RIGHT, 0);
     for (unsigned n = 0; n < UI_APP_COUNT; ++n) {
         lv_obj_t *tile = tiles[n] = lv_button_create(home);
-        lv_obj_set_pos(tile, x(20 + (int)(n % 4) * 251), y(52 + (int)(n / 4) * 172));
-        lv_obj_set_size(tile, x(231), y(158));
+        lv_obj_set_pos(tile, x(22 + (int)(n % 5) * 198), y(52 + (int)(n / 5) * 172));
+        lv_obj_set_size(tile, x(188), y(158));
         ui_theme_button(tile, false);
         lv_obj_set_style_radius(tile, 18, 0);
         lv_obj_set_style_bg_color(tile, lv_color_hex(UI_PANEL), 0);

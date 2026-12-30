@@ -47,6 +47,7 @@ idf_component_register(
         "sdr_record.c"
         "sdr_storage.c"
         "sdr_demod.c"
+        "sdr_digital.c"
         "sdr_service.c"
         "sdr_ook.c"
         "sdr_audio_stream.c"

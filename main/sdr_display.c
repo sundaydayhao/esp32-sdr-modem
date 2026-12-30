@@ -33,7 +33,7 @@ static bool replay_page;
 static uint32_t sd_catalog=UINT32_MAX;
 static const sdr_mode_t replay_modes[]={SDR_WATERFALL,SDR_WFM,SDR_NFM,SDR_AM,SDR_USB,SDR_LSB,SDR_OOK,SDR_CW,SDR_DSB,SDR_SAM};
 /* Demodulator choices offered inside the shortwave and AM apps. */
-static const sdr_mode_t ssb_modes[]={SDR_USB,SDR_LSB,SDR_CW,SDR_DSB};
+static const sdr_mode_t ssb_modes[]={SDR_USB,SDR_LSB,SDR_CW,SDR_DSB,SDR_DRM};
 static const sdr_mode_t am_modes[]={SDR_AM,SDR_SAM};
 static unsigned variant_index(const sdr_mode_t *modes,unsigned count,unsigned m)
 {
@@ -49,7 +49,7 @@ static ui_page_t network_back = UI_HOME;
 /* Each app returns to the frequency it was last used on. */
 static uint32_t app_frequency[UI_APP_COUNT] = {
     [UI_APP_FM] = 106200000, [UI_APP_AIRBAND] = 121500000, [UI_APP_NFM] = 439500000,
-    [UI_APP_SSB] = 28400000, [UI_APP_SPECTRUM] = 100000000, [UI_APP_SCAN] = 100000000,
+    [UI_APP_SSB] = 28400000, [UI_APP_AIS] = SDR_AIS_FREQUENCY_HZ, [UI_APP_LBJ] = SDR_LBJ_FREQUENCY_HZ, [UI_APP_SPECTRUM] = 100000000, [UI_APP_SCAN] = 100000000,
     [UI_APP_ADSB] = 1090000000, [UI_APP_REMOTE] = 433920000, [UI_APP_IQ] = 433920000};
 static lv_obj_t *network_panel, *network_ssid, *network_password, *network_state, *network_keys;
 static lv_obj_t *network_info, *passkey_box;
@@ -77,7 +77,9 @@ static void band_changed(lv_event_t *e);
 static ui_app_t mode_app(unsigned m)
 {
     switch (m) {
-    case SDR_USB: case SDR_LSB: case SDR_CW: case SDR_DSB: return UI_APP_SSB;
+    case SDR_USB: case SDR_LSB: case SDR_CW: case SDR_DSB: case SDR_DRM: return UI_APP_SSB;
+    case SDR_AIS: return UI_APP_AIS;
+    case SDR_LBJ: return UI_APP_LBJ;
     case SDR_AM: case SDR_SAM: return UI_APP_AIRBAND;
     case SDR_WFM: return UI_APP_FM;
     case SDR_NFM: return UI_APP_NFM;
@@ -386,6 +388,10 @@ static void mode_changed(lv_event_t *e)
         app = 3;
     else
         app = 0;
+    if (m == SDR_AIS || m == SDR_LBJ){
+        lv_textarea_set_text(freq, m == SDR_AIS ? "162.000000" : "821.237500");
+        lv_dropdown_set_selected(frontend, SDR_TUNER);
+    }
     if (m == SDR_WFM){
         uint32_t hz=0;
         if(!mhz(freq,&hz)||hz<88000000||hz>108000000)lv_textarea_set_text(freq,"106.200000");
@@ -697,9 +703,9 @@ static void layout(void)
     lv_obj_set_flag(mode_caption,LV_OBJ_FLAG_HIDDEN,!choice);
     if(choice){
         const unsigned m=lv_dropdown_get_selected(mode);
-        ui_dropdown_set_options(variant,current==UI_APP_SSB?"USB\nLSB\nCW\nDSB":
+        ui_dropdown_set_options(variant,current==UI_APP_SSB?"USB\nLSB\nCW\nDSB\nDRM IF":
             current==UI_APP_AIRBAND?"AM\nSAM":"IQ capture to SD\nSD IQ replay");
-        lv_dropdown_set_selected(variant,current==UI_APP_SSB?variant_index(ssb_modes,4,m):
+        lv_dropdown_set_selected(variant,current==UI_APP_SSB?variant_index(ssb_modes,5,m):
             current==UI_APP_AIRBAND?variant_index(am_modes,2,m):replay_page);
     }
     lv_obj_set_flag(decode,LV_OBJ_FLAG_HIDDEN,current!=UI_APP_SSB||
@@ -751,7 +757,7 @@ static void variant_changed(lv_event_t *e)
     (void)e;
     const unsigned n = lv_dropdown_get_selected(variant);
     const ui_app_t current = replay_page ? UI_APP_IQ : mode_app(lv_dropdown_get_selected(mode));
-    if (current == UI_APP_SSB && n < 4) lv_dropdown_set_selected(mode, ssb_modes[n]);
+    if (current == UI_APP_SSB && n < 5) lv_dropdown_set_selected(mode, ssb_modes[n]);
     else if (current == UI_APP_AIRBAND && n < 2) lv_dropdown_set_selected(mode, am_modes[n]);
     else lv_dropdown_set_selected(mode, n ? SDR_MODE_COUNT : SDR_RECORD);
     mode_changed(NULL);
@@ -780,7 +786,8 @@ bool sdr_display_open_app(ui_app_t target, char *error, size_t size)
         static const sdr_mode_t modes[] = {
             [UI_APP_FM] = SDR_WFM, [UI_APP_AIRBAND] = SDR_AM, [UI_APP_NFM] = SDR_NFM, [UI_APP_SSB] = SDR_USB,
             [UI_APP_SPECTRUM] = SDR_WATERFALL, [UI_APP_SCAN] = SDR_SCANNER, [UI_APP_ADSB] = SDR_ADSB,
-            [UI_APP_REMOTE] = SDR_OOK, [UI_APP_IQ] = SDR_RECORD};
+            [UI_APP_REMOTE] = SDR_OOK, [UI_APP_IQ] = SDR_RECORD,
+            [UI_APP_AIS] = SDR_AIS, [UI_APP_LBJ] = SDR_LBJ};
         if (target == UI_APP_REMOTE) {
             if (sdr_cn_presets[preset_index].mode != SDR_OOK) preset_index = 0;
             sdr_preset_apply(preset_index, &c);
@@ -817,7 +824,7 @@ void sdr_display_init(lv_display_t *display)
     card(260, 84, 484, 456);
     card(760, 84, 244, 456);
     mode_caption = small(screen, ui_tr("Receive mode"), 36, 103, 192);
-    mode = dropdown(screen, ui_tr("USB\nLSB\nAM\nWFM\nNFM\nSpectrum\nADS-B aircraft\nBand scan\nSub-GHz receiver\nIQ capture to SD\nCW\nDSB\nSAM\nSD IQ replay"), 36, 125, 192,
+    mode = dropdown(screen, ui_tr("USB\nLSB\nAM\nWFM\nNFM\nSpectrum\nADS-B aircraft\nBand scan\nSub-GHz receiver\nIQ capture to SD\nCW\nDSB\nSAM\nDRM IF\nAIS\nLBJ\nSD IQ replay"), 36, 125, 192,
                     mode_changed);
     lv_obj_add_flag(mode, LV_OBJ_FLAG_HIDDEN); /* Chosen by the app; see layout(). */
     variant = dropdown(screen, "USB\nLSB", 36, 125, 192, variant_changed);
@@ -1143,7 +1150,7 @@ void sdr_display_render(const display_state_t *state)
     lv_obj_set_flag(rf_empty, LV_OBJ_FLAG_HIDDEN, snapshot.streaming ||
         snapshot.replay_source || (snapshot.config.mode==SDR_SCANNER && snapshot.scan_coverage));
     const sdr_config_t *c = &snapshot.config;
-    lv_obj_set_style_text_font(text,app==2||app==3?&ui_font_14:&ui_font_18,0);
+    lv_obj_set_style_text_font(text,app==2||app==3||c->mode==SDR_AIS||c->mode==SDR_LBJ?&ui_font_14:&ui_font_18,0);
     if(c->mode==SDR_SCANNER&&!c->enabled)
         ui_label_set_text(status,ui_tr("Scan paused / measured peaks retained"));
     bool fm = app == 0 && (c->mode == SDR_WFM || c->mode == SDR_NFM || c->mode == SDR_AM);
@@ -1179,6 +1186,10 @@ void sdr_display_render(const display_state_t *state)
         ui_label_set_text_fmt(text,"RTL-SDR / %.3f MHz\n%s / %.0f kS/s\n\n%s",
             snapshot.active_frequency_hz/1e6,ui_tr(sdr_mode_name(c->mode)),snapshot.sample_rate_hz/1e3,received);
     }
+    else if (c->mode == SDR_AIS || c->mode == SDR_LBJ)
+        ui_label_set_text_fmt(text, "%s / %.4f MHz\n%lu %s\n\n%s", ui_tr(sdr_mode_name(c->mode)),
+            c->frequency_hz / 1e6, (unsigned long)snapshot.message_count, ui_tr("reports"),
+            snapshot.messages_text[0] ? snapshot.messages_text : ui_tr("Waiting for a transmission"));
     else if (c->mode == SDR_RECORD)
         ui_label_set_text_fmt(
             text,

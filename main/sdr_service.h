@@ -24,6 +24,8 @@ typedef struct {
     uint32_t aircraft_count, ook_frames, ook_pulses;
     uint32_t ook_age_ms; /* UINT32_MAX until a burst in this RF session. */
     char aircraft_text[1400], pulses_text[512];
+    uint32_t message_count;  /* AIS / LBJ reports since the last retune */
+    char messages_text[640]; /* newest first, one per line */
     uint32_t audio_frames;
     uint16_t audio_level;
     int16_t waveform[64];

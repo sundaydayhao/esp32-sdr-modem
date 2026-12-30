@@ -464,7 +464,7 @@ static lv_obj_t *check_boot_animation(void)
 
 static void tap_app(ui_app_t target)
 {
-    tap_at(20 + (int)(target % 4) * 251 + 115, 52 + (int)(target / 4) * 172 + 79);
+    tap_at(22 + (int)(target % 5) * 198 + 94, 52 + (int)(target / 5) * 172 + 79);
 }
 
 static void tap_home(lv_obj_t *home)
@@ -490,7 +490,9 @@ static void test_launcher(lv_obj_t *home)
         {UI_APP_FM, SDR_WFM, "lcd-app-fm.ppm"}, {UI_APP_AIRBAND, SDR_AM, "lcd-app-airband.ppm"},
         {UI_APP_NFM, SDR_NFM, "lcd-app-nfm.ppm"}, {UI_APP_SSB, SDR_USB, "lcd-app-ssb.ppm"},
         {UI_APP_SPECTRUM, SDR_WATERFALL, "lcd-app-spectrum.ppm"}, {UI_APP_SCAN, SDR_SCANNER, "lcd-app-scan.ppm"},
-        {UI_APP_ADSB, SDR_ADSB, "lcd-app-adsb.ppm"}, {UI_APP_REMOTE, SDR_OOK, "lcd-app-remote.ppm"},
+        {UI_APP_ADSB, SDR_ADSB, "lcd-app-adsb.ppm"},
+        {UI_APP_AIS, SDR_AIS, "lcd-app-ais.ppm"}, {UI_APP_LBJ, SDR_LBJ, "lcd-app-lbj.ppm"},
+        {UI_APP_REMOTE, SDR_OOK, "lcd-app-remote.ppm"},
         {UI_APP_IQ, SDR_RECORD, "lcd-app-iq.ppm"}};
     for (unsigned n = 0; n < sizeof(radios) / sizeof(radios[0]); ++n) {
         tap_app(radios[n].app);
@@ -824,7 +826,7 @@ int main(void)
     assert(lv_dropdown_get_option_count(mode)==SDR_MODE_COUNT+1);
     for(unsigned m=0;m<SDR_MODE_COUNT;++m){
         select_option(mode,m);assert(lv_obj_has_flag(mode,LV_OBJ_FLAG_HIDDEN));
-        const bool choice=m==SDR_USB||m==SDR_LSB||m==SDR_CW||m==SDR_DSB||
+        const bool choice=m==SDR_USB||m==SDR_LSB||m==SDR_CW||m==SDR_DSB||m==SDR_DRM||
             m==SDR_AM||m==SDR_SAM||m==SDR_RECORD;
         assert(lv_obj_has_flag(variant,LV_OBJ_FLAG_HIDDEN)!=choice);
         assert(!dirty);assert(mock_sdr.config.mode==m || m==SDR_OOK);

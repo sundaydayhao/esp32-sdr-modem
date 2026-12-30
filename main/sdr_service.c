@@ -1,5 +1,6 @@
 #include "sdr_service.h"
 #include "sdr_demod.h"
+#include "sdr_digital.h"
 #include "sdr_ook.h"
 #include "sdr_record.h"
 #include "sdr_scan.h"
@@ -46,6 +47,7 @@ static uint32_t s_scan_hz, s_scan_index, s_scan_frames;
 static uint8_t *s_scan_seen;
 static bool s_have_sequence, s_tune_pending;
 static sdr_ook_t s_ook;
+static sdr_digital_t *s_digital;
 static uint32_t s_ook_frame_count;
 static int64_t s_ook_last_frame;
 
@@ -232,11 +234,30 @@ static void ook_frame(const uint32_t *widths, uint32_t count, void *ctx)
     }
     unlock();
 }
+static void message_line(const char *line, void *ctx)
+{
+    (void)ctx;
+    lock();
+    if (s_generation == s_active_generation) {
+        /* Prepend; the oldest lines fall off the end. */
+        const size_t size = sizeof(s_status.messages_text), add = strlen(line) + 1;
+        if (add < size) {
+            size_t keep = strlen(s_status.messages_text);
+            if (keep > size - 1 - add) keep = size - 1 - add;
+            memmove(s_status.messages_text + add, s_status.messages_text, keep);
+            memcpy(s_status.messages_text, line, add - 1);
+            s_status.messages_text[add - 1] = '\n';
+            s_status.messages_text[add + keep] = 0;
+            ++s_status.message_count;
+        }
+    }
+    unlock();
+}
 static void request_tune(uint32_t rf)
 {
     uint32_t hardware;
     if (!sdr_hardware_frequency(&s_active, rf, &hardware)) return;
-    if (s_active.mode == SDR_CW) hardware -= SDR_CW_PITCH_HZ;
+    hardware -= sdr_tune_offset_hz(s_active.mode);
     rtlsdr_config_t radio = {.center_freq_hz = sdr_ppm_corrected(hardware, s_active.ppm),
         .sample_rate_hz = sdr_sample_rate(s_active.mode), .tuner_gain_tenths_db = s_active.gain_tenths_db,
         .baseband_init = true, .frontend = s_active.frontend, .generation = s_active_generation};
@@ -261,12 +282,14 @@ static void worker(void *arg)
             xQueueReset(s_decode); xQueueReset(s_monitor);
             sdr_ook_reset(&s_ook);s_ook_frame_count=0;
             sdr_demod_init(s_demod, s_active.mode, pcm_received, NULL);
+            sdr_digital_init(s_digital, s_active.mode, message_line, NULL);
             adsb_receiver_reset(s_adsb);
             /* The scanner waits for several lines per hop; emit them faster there. */
             dsp_waterfall_set_line_decimation(s_fft,
                 s_active.mode==SDR_SCANNER?SCAN_FFT_DECIMATION:FFT_DECIMATION);
             lock(); memset(s_aircraft, 0, sizeof(s_aircraft));
             s_status.ook_frames=s_status.ook_pulses=0;s_status.pulses_text[0]=0;s_ook_last_frame=0;
+            s_status.message_count=0;s_status.messages_text[0]=0;
             if(!keep_scan){
                 memset(s_status.scan,0,sizeof(s_status.scan));memset(s_scan_seen,0,SDR_FFT_BINS);
                 s_scan_index=0;s_status.scan_sweeps=s_status.scan_coverage=s_status.scan_peak_hz=0;
@@ -299,12 +322,15 @@ static void worker(void *arg)
                     lock();if(s_phone)sdr_audio_gap(s_phone);unlock();
                     sdr_demod_init(s_demod, s_active.mode, pcm_received, NULL);
                     adsb_receiver_discontinuity(s_adsb); sdr_ook_reset(&s_ook);
+                    sdr_digital_init(s_digital, s_active.mode, message_line, NULL);
                 }
                 int64_t started = now;
                 if (s_active.mode == SDR_ADSB) adsb_receiver_push_iq(s_adsb, block->iq, block->bytes);
                 else {
                     dsp_waterfall_push_iq(s_fft, block->iq, block->bytes);
                     if (sdr_mode_has_audio(s_active.mode)) sdr_demod_push(s_demod, block->iq, block->bytes);
+                    if (s_active.mode == SDR_AIS || s_active.mode == SDR_LBJ)
+                        sdr_digital_push(s_digital, block->iq, block->bytes);
                     if (s_active.mode == SDR_OOK) sdr_ook_push(&s_ook, block->iq, block->bytes, SDR_IQ_RATE, ook_frame, NULL);
                 }
                 lock();
@@ -369,7 +395,8 @@ esp_err_t sdr_service_init(void)
     iq_block_t *pool = heap_caps_calloc(IQ_BLOCKS, sizeof(*pool), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_scan_seen=heap_caps_calloc(SDR_FFT_BINS,1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     s_demod = heap_caps_calloc(1, sizeof(*s_demod), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!s_free || !s_iq || !s_decode || !s_monitor || !pool || !s_demod || !s_scan_seen || !s_phone) {
+    s_digital = heap_caps_calloc(1, sizeof(*s_digital), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!s_free || !s_iq || !s_decode || !s_monitor || !pool || !s_demod || !s_digital || !s_scan_seen || !s_phone) {
         ESP_LOGE(TAG, "SDR allocation failed: queues=%d/%d/%d/%d IQ=%d demod=%d internal=%u largest=%u",
                  s_free != NULL, s_iq != NULL, s_decode != NULL, s_monitor != NULL,
                  pool != NULL, s_demod != NULL,

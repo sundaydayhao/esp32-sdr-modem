@@ -60,7 +60,11 @@ static void check_cw_and_coherent(void)
         /* Locked: the audio is the 1 kHz tone, not a beat with the 150 Hz error. */
         assert(fundamental*2>total*.95);
     }
-    puts("PASS CW pitch and selectivity, DSB/SAM carrier recovery");
+    feed_tone(SDR_DRM,1);
+    double if_tone=tone_power(SDR_DRM_IF_HZ+1000),total=energy();
+    printf("DRM IF tone share %.2f\n",if_tone*2/total);
+    assert(if_tone*2>total*.95);
+    puts("PASS CW pitch and selectivity, DSB/SAM carrier recovery, DRM IF output");
 }
 int main(void)
 {
