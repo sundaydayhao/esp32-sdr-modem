@@ -41,3 +41,4 @@ powershell -ExecutionPolicy Bypass -File tools/build_android.ps1 -Test
 | [联网](docs/NETWORKING.md) | 蓝牙辅助配网、手机热点与路由器 |
 | [Android App](docs/ANDROID.md) | 安装、WFM 播放、地图 |
 | [产品评审](docs/PRODUCT_REVIEW.md) | 目标用户、缺口与下一步 |
+| [模组还是独立芯片](docs/HARDWARE_MODULE_VS_DISCRETE.md) | 自研 PCB 各部分用模组还是芯片、风险与样机验证 |
