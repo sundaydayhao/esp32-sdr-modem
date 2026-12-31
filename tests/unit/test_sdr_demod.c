@@ -81,11 +81,46 @@ static void check_offset_tuning(void)
     feed_live=false;
     puts("PASS offset tuning keeps the ADC DC term out of the channel");
 }
+static void count_pcm(const int16_t *pcm, size_t count, void *context)
+{
+    (void)pcm; (void)count; (void)context;
+}
+/* Broadcast FM narrows itself on a noisy carrier and reopens on a clean one. */
+static void check_wfm_quality(void)
+{
+    static sdr_demod_t d;
+    static uint8_t iq[2 * SDR_IQ_RATE];
+    assert(sdr_demod_init(&d,SDR_WFM,count_pcm,NULL));
+    unsigned seed=1;
+    for(int pass=0;pass<2;pass++){
+        for(size_t n=0;n<sizeof(iq);n+=2){
+            double phase=2*3.14159265358979*20000*(n/2)/SDR_IQ_RATE;
+            for(int k=0;k<2;k++){
+                seed=seed*1103515245u+12345u;
+                /* Uniform noise about as strong as the carrier, then none. */
+                double noise=pass?0:((seed>>16&255)-127.5)*0.5;
+                iq[n+k]=(uint8_t)(127.5+50*(k?sin(phase):cos(phase))+noise);
+            }
+        }
+        sdr_demod_push(&d,iq,sizeof(iq));
+        printf("WFM %s carrier: weak %.2f, %s filter\n",pass?"clean":"noisy",
+               d.weak,d.narrow?"narrow":"wide");
+        assert(pass?d.weak<.05f&&!d.narrow:d.weak>.9f&&d.narrow);
+    }
+    puts("PASS WFM bandwidth follows signal quality");
+    /* A chosen bandwidth overrides both filters; auto restores them. */
+    const float wide=d.chan_taps[SDR_WFM_TAPS/2],weak=d.narrow_taps[SDR_WFM_TAPS/2];
+    sdr_demod_set_bandwidth(&d,80000);
+    assert(d.chan_taps[SDR_WFM_TAPS/2]<weak&&d.narrow_taps[SDR_WFM_TAPS/2]==d.chan_taps[SDR_WFM_TAPS/2]);
+    sdr_demod_set_bandwidth(&d,0);
+    assert(d.chan_taps[SDR_WFM_TAPS/2]==wide&&d.narrow_taps[SDR_WFM_TAPS/2]==weak);
+}
 int main(void)
 {
     check_offset_tuning();
     check_cw_and_coherent();
     check_demod();
     check_weak_signal();
+    check_wfm_quality();
     return 0;
 }

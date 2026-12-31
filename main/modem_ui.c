@@ -88,8 +88,10 @@ esp_err_t modem_ui_init(void)
 
 esp_err_t modem_ui_start(void)
 {
-    /* Never writes flash: keep its stack out of the scarce internal RAM. */
-    return xTaskCreatePinnedToCoreWithCaps(ui_task, "psk_ui", 8192, NULL, 2, NULL, 1,
+    /* Never writes flash: keep its stack out of the scarce internal RAM.
+     * It renders with the LVGL lock held, so it shares core 0 with the LVGL
+     * task: on the DSP core it was preempted mid-render and touch waited. */
+    return xTaskCreatePinnedToCoreWithCaps(ui_task, "psk_ui", 8192, NULL, 2, NULL, 0,
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS ?
         ESP_OK : ESP_ERR_NO_MEM;
 }

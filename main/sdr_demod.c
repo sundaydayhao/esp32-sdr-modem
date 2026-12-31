@@ -16,6 +16,14 @@
 #define AGC_RELEASE_S 0.5f
 #define CW_HALF_WIDTH_HZ 300
 #define DRM_HALF_WIDTH_HZ 5500
+/* Broadcast FM channel filter: wide for a clean station, narrow for a weak one. */
+#define WFM_HALF_WIDTH_HZ 90000
+#define WFM_WEAK_HALF_WIDTH_HZ 65000
+/* M4/M2^2 of the input is 1 for a bare carrier and 2 for noise: 1.06 is about
+ * 15 dB carrier-to-noise, 1.35 about 6 dB. */
+#define WFM_CLEAN_RATIO 1.06f
+#define WFM_WEAK_RATIO 1.35f
+#define WFM_QUALITY_SAMPLES (SDR_AUDIO_RATE / 10)
 /* Second-order carrier loop, about 100 Hz natural frequency at 48 kS/s. The
  * frequency term is limited to the +/-2 kHz capture range. */
 #define LOOP_ALPHA 0.0185f
@@ -35,23 +43,34 @@ static float phase_angle(float y, float x)
     float angle = (x < 0 ? 0.75f : 0.25f) * PI + (0.1963f * r * r - 0.9817f) * r;
     return y < 0 ? -angle : angle;
 }
+static void channel_taps(float *taps, float half_width)
+{
+    float sum = 0;
+    for (unsigned k = 0; k < SDR_WFM_TAPS; ++k) {
+        taps[k] = lowpass(k, SDR_WFM_TAPS, half_width, SDR_IQ_RATE);
+        sum += taps[k];
+    }
+    for (unsigned k = 0; k < SDR_WFM_TAPS; ++k) taps[k] /= sum;
+}
+void sdr_demod_set_bandwidth(sdr_demod_t *d, unsigned bandwidth_hz)
+{
+    if (!d || d->bandwidth_hz == bandwidth_hz) return;
+    d->bandwidth_hz = bandwidth_hz;
+    channel_taps(d->chan_taps, bandwidth_hz ? bandwidth_hz / 2.0f : WFM_HALF_WIDTH_HZ);
+    channel_taps(d->narrow_taps, bandwidth_hz ? bandwidth_hz / 2.0f : WFM_WEAK_HALF_WIDTH_HZ);
+}
 bool sdr_demod_init(sdr_demod_t *d, sdr_mode_t mode, sdr_pcm_cb_t cb, void *context)
 {
     if (!d || !cb || !sdr_mode_has_audio(mode)) return false;
     memset(d, 0, sizeof(*d));
     d->mode = mode; d->callback = cb; d->context = context;
-    d->remove_dc = mode == SDR_WFM; /* harmless to wideband FM */
     d->agc = mode != SDR_WFM && mode != SDR_NFM;
     d->agc_release = expf(-1.0f / (AGC_RELEASE_S * SDR_AUDIO_RATE));
-    float sum = 0;
-    for (unsigned k = 0; k < SDR_WFM_TAPS; ++k) {
-        d->chan_taps[k] = lowpass(k, SDR_WFM_TAPS, 100000, SDR_IQ_RATE);
-        sum += d->chan_taps[k];
-    }
-    for (unsigned k = 0; k < SDR_WFM_TAPS; ++k) d->chan_taps[k] /= sum;
+    channel_taps(d->chan_taps, WFM_HALF_WIDTH_HZ);
+    channel_taps(d->narrow_taps, WFM_WEAK_HALF_WIDTH_HZ);
     /* This lowpass is also the AM/NFM channel filter. */
-    float cutoff = mode == SDR_WFM ? 16000 : mode == SDR_NFM ? 10000 : mode == SDR_AM || mode == SDR_SAM ? 8000 : mode == SDR_DSB || mode == SDR_DRM ? 6000 : 14000;
-    sum = 0;
+    float cutoff = mode == SDR_WFM ? 13000 : mode == SDR_NFM ? 10000 : mode == SDR_AM || mode == SDR_SAM ? 8000 : mode == SDR_DSB || mode == SDR_DRM ? 6000 : 14000;
+    float sum = 0;
     for (unsigned k = 0; k < SDR_DECIM_TAPS; ++k) {
         d->taps[k] = lowpass(k, SDR_DECIM_TAPS, cutoff, SDR_IQ_RATE);
         sum += d->taps[k];
@@ -75,7 +94,8 @@ void sdr_demod_set_live(sdr_demod_t *d, bool live)
     if (!d) return;
     d->shift = live && sdr_tune_offset_hz(d->mode) == SDR_IF_OFFSET_HZ;
     /* On recorded AM the carrier itself sits at 0 Hz: do not notch it. */
-    d->remove_dc = live || d->mode == SDR_WFM;
+    /* Broadcast FM is tuned on the carrier: removing DC would notch it. */
+    d->remove_dc = live && d->mode != SDR_WFM;
 }
 /* Stores a sample in a mirrored delay line and returns the new write position,
  * where the window newest..oldest starts. */
@@ -120,6 +140,22 @@ static float coherent_audio(sdr_demod_t *d, float i, float q)
     d->osc_phase = wrap_phase(d->osc_phase + d->osc_step + LOOP_ALPHA * error);
     return in_phase;
 }
+/* A weak station trades bandwidth and treble for less noise, as a car radio
+ * does. The measure is taken ahead of the channel filter, so switching the
+ * filter does not feed back into it. */
+static void wfm_quality(sdr_demod_t *d, float i, float q)
+{
+    float power = i * i + q * q;
+    d->power_sum += power; d->power_square_sum += power * power;
+    if (++d->power_count < WFM_QUALITY_SAMPLES) return;
+    float ratio = d->power_square_sum * d->power_count /
+                  fmaxf(d->power_sum * d->power_sum, 1e-12f);
+    float weak = (ratio - WFM_CLEAN_RATIO) / (WFM_WEAK_RATIO - WFM_CLEAN_RATIO);
+    d->weak += 0.3f * (fminf(fmaxf(weak, 0), 1) - d->weak);
+    if (d->weak > 0.6f) d->narrow = true;
+    else if (d->weak < 0.3f) d->narrow = false;
+    d->power_sum = d->power_square_sum = 0; d->power_count = 0;
+}
 static void sample(sdr_demod_t *d, uint8_t raw_i, uint8_t raw_q)
 {
     float i = ((float)raw_i - 127.5f) / 128.0f, q = ((float)raw_q - 127.5f) / 128.0f;
@@ -135,8 +171,10 @@ static void sample(sdr_demod_t *d, uint8_t raw_i, uint8_t raw_q)
     }
     if (d->mode == SDR_WFM) {
         d->chan_pos = push_mirrored(d->chan_i, d->chan_q, d->chan_pos, SDR_WFM_TAPS, i, q);
-        i = dsp_dotprod(d->chan_i + d->chan_pos, d->chan_taps, SDR_WFM_TAPS);
-        q = dsp_dotprod(d->chan_q + d->chan_pos, d->chan_taps, SDR_WFM_TAPS);
+        if (d->phase == 0) wfm_quality(d, d->chan_i[d->chan_pos], d->chan_q[d->chan_pos]);
+        const float *taps = d->narrow ? d->narrow_taps : d->chan_taps;
+        i = dsp_dotprod(d->chan_i + d->chan_pos, taps, SDR_WFM_TAPS);
+        q = dsp_dotprod(d->chan_q + d->chan_pos, taps, SDR_WFM_TAPS);
         float a = phase_angle(q * d->previous_i - i * d->previous_q,
                               i * d->previous_i + q * d->previous_q);
         d->previous_i = i; d->previous_q = q;
@@ -167,6 +205,10 @@ static void sample(sdr_demod_t *d, uint8_t raw_i, uint8_t raw_q)
         float alpha = d->mode == SDR_WFM ? 0.29411765f : 0.48f;
         d->deemphasis += alpha * (audio - d->deemphasis);
         audio = d->deemphasis;
+    }
+    if (d->mode == SDR_WFM) {
+        d->highcut += (1 - 0.65f * d->weak) * (audio - d->highcut);
+        audio = d->highcut;
     }
     if (d->agc) {
         d->agc_peak = fmaxf(fabsf(audio), d->agc_peak * d->agc_release);

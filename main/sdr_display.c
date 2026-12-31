@@ -6,6 +6,7 @@
 #include "net_uplink.h"
 #include "sdr_map.h"
 #include "sdr_presets.h"
+#include "sdr_scan.h"
 #include "sdr_service.h"
 #include "ui_theme.h"
 #include "ui_i18n.h"
@@ -21,14 +22,26 @@ static lv_obj_t *canvas, *keyboard, *record_button, *record_label, *details_box,
 static lv_obj_t *advanced, *band, *band_caption, *mode_caption, *plot_title, *details_title;
 static lv_obj_t *signal_key;
 static lv_obj_t *rf_cursor;
-static bool rf_dragging;
+static bool rf_dragging, rf_panning;
 static uint32_t rf_drag_epoch, rf_drag_hz;
-static double rf_drag_left, rf_drag_span;
-static lv_obj_t *axis_values[3], *axis_ticks[3];
-static lv_obj_t *freq_box, *scan_controls, *apply_button, *settings_button;
-static lv_obj_t *work_progress, *scan_peak_button;
-static lv_obj_t *sub_band_info;
-static lv_obj_t *replay_controls,*sd_files,*sd_mode,*sd_hint;
+static double rf_drag_left, rf_drag_span, rf_press_center;
+static int rf_press_x;
+/* Edges and centre; the wide plot adds quarter marks at indices 3 and 4. */
+static lv_obj_t *axis_values[5], *axis_ticks[5], *axis_line;
+static double axis_left = NAN, axis_right = NAN;
+static lv_obj_t *freq_box, *scan_controls, *apply_button, *settings_button, *refresh_button;
+static lv_obj_t *work_progress, *scan_peak_button, *plot_card, *side_card;
+/* Pages with no received content give the right column to the plot. */
+static bool plot_wide, plot_redraw, record_primary;
+/* Scan zoom is a power of two about scan_center; the detail row is in PSRAM. */
+static lv_obj_t *zoom_box, *zoom_in, *zoom_out, *zoom_label;
+static unsigned scan_zoom = 1;
+static double scan_center;
+static uint8_t *scan_row;
+static lv_obj_t *sub_band_info, *fm_bandwidth, *bandwidth_box;
+/* Station search on the voice pages: previous station, Seek/Stop, next. */
+static lv_obj_t *seek_box, *seek_prev, *seek_button, *seek_label, *seek_next, *seek_info;
+static lv_obj_t *replay_controls,*sd_files,*sd_mode;
 static bool replay_page;
 static uint32_t sd_catalog=UINT32_MAX;
 static const sdr_mode_t replay_modes[]={SDR_WATERFALL,SDR_WFM,SDR_NFM,SDR_AM,SDR_USB,SDR_LSB,SDR_OOK,SDR_CW,SDR_DSB,SDR_SAM};
@@ -60,7 +73,7 @@ static size_t aircraft_count;
 static char selected_icao[7];
 static sdr_map_view_t map_view = {22.60, 114.05, 11};
 static bool map_auto = true, map_dirty = true, dirty, filling;
-static int width, height, cw, ch, app;
+static int width, height, cw, ch, mw, app; /* mw: the ADS-B map keeps the narrow width. */
 static uint32_t sequence, generation, map_tick;
 static sdr_status_t snapshot;
 static unsigned preset_index;
@@ -99,6 +112,19 @@ static lv_obj_t *small(lv_obj_t *p, const char *v, int l, int t, int w)
 {
     return ui_theme_label(p, v, x(l), y(t), x(w), &ui_font_14, UI_MUTED);
 }
+static void place_frequency_axis(void)
+{
+    const int at[] = {0, cw / 2, cw - 1, cw / 4, cw * 3 / 4};
+    lv_obj_set_width(axis, cw);
+    lv_obj_set_width(axis_line, cw);
+    for (unsigned n = 0; n < 5; ++n) {
+        lv_obj_set_x(axis_ticks[n], at[n]);
+        if (n < 3) continue;
+        lv_obj_align(axis_values[n], LV_ALIGN_TOP_MID, at[n] - cw / 2, y(14));
+        lv_obj_set_flag(axis_values[n], LV_OBJ_FLAG_HIDDEN, !plot_wide);
+        lv_obj_set_flag(axis_ticks[n], LV_OBJ_FLAG_HIDDEN, !plot_wide);
+    }
+}
 static void create_frequency_axis(void)
 {
     axis = lv_obj_create(screen);
@@ -106,26 +132,78 @@ static void create_frequency_axis(void)
     lv_obj_remove_flag(axis, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(axis, cw, y(52));
     lv_obj_align_to(axis, canvas, LV_ALIGN_OUT_BOTTOM_LEFT, 0, y(2));
-    lv_obj_t *line = lv_obj_create(axis);
-    lv_obj_remove_style_all(line);
-    lv_obj_set_size(line, cw, 1);
-    lv_obj_set_style_bg_color(line, lv_color_hex(UI_EDGE), 0);
-    lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
+    axis_line = lv_obj_create(axis);
+    lv_obj_remove_style_all(axis_line);
+    lv_obj_set_size(axis_line, cw, 1);
+    lv_obj_set_style_bg_color(axis_line, lv_color_hex(UI_EDGE), 0);
+    lv_obj_set_style_bg_opa(axis_line, LV_OPA_COVER, 0);
     const lv_align_t anchors[] = {LV_ALIGN_TOP_LEFT, LV_ALIGN_TOP_MID, LV_ALIGN_TOP_RIGHT};
-    for (unsigned n = 0; n < 3; ++n) {
+    for (unsigned n = 0; n < 5; ++n) {
         axis_ticks[n] = lv_obj_create(axis);
         lv_obj_remove_style_all(axis_ticks[n]);
-        lv_obj_set_pos(axis_ticks[n], n == 2 ? cw - 1 : n * cw / 2, 0);
         lv_obj_set_size(axis_ticks[n], 1, y(8));
         lv_obj_set_style_bg_color(axis_ticks[n], lv_color_hex(UI_MUTED), 0);
         lv_obj_set_style_bg_opa(axis_ticks[n], LV_OPA_COVER, 0);
         axis_values[n] = small(axis, "--", 0, 0, 140);
         lv_obj_set_width(axis_values[n], LV_SIZE_CONTENT);
-        lv_obj_align(axis_values[n], anchors[n], 0, y(14));
+        if (n < 3) lv_obj_align(axis_values[n], anchors[n], 0, y(14));
     }
     lv_obj_t *unit = small(axis, "MHz", 0, 0, 60);
     lv_obj_set_width(unit, LV_SIZE_CONTENT);
     lv_obj_align(unit, LV_ALIGN_TOP_MID, 0, y(35));
+    place_frequency_axis();
+}
+/* Resize the waterfall in place: the PSRAM buffer was sized for the wide plot,
+ * and a narrower plot uses its first cw * ch pixels. */
+static void plot_resize(bool wide)
+{
+    const int w = x(wide ? 712 : 452);
+    if (w == cw) return;
+    cw = w;
+    plot_wide = wide;
+    lv_obj_set_width(plot_card, x(wide ? 744 : 484));
+    lv_obj_set_flag(side_card, LV_OBJ_FLAG_HIDDEN, wide);
+    lv_obj_set_x(signal_key, x(wide ? 752 : 492));
+    if (pixels) {
+        memset(pixels, 0, (size_t)cw * ch * 2);
+        lv_canvas_set_buffer(canvas, pixels, cw, ch, LV_COLOR_FORMAT_RGB565);
+    }
+    lv_obj_set_width(rf_empty, cw - x(40));
+    place_frequency_axis();
+    rf_dragging = false;
+    plot_redraw = true;
+}
+static void scan_window(uint32_t *lo, uint32_t *hi)
+{
+    sdr_scan_window(snapshot.config.scan_start_hz, snapshot.config.scan_stop_hz, scan_zoom, scan_center, lo, hi);
+}
+/* Called only when the zoom or the scan range changes, not per frame. */
+static void zoom_refresh(void)
+{
+    const unsigned max = sdr_scan_max_zoom(snapshot.config.scan_start_hz, snapshot.config.scan_stop_hz);
+    if (scan_zoom > max) scan_zoom = max;
+    ui_label_set_text_fmt(zoom_label, "%u×", scan_zoom);
+    lv_obj_set_state(zoom_out, LV_STATE_DISABLED, scan_zoom <= 1);
+    lv_obj_set_state(zoom_in, LV_STATE_DISABLED, scan_zoom >= max);
+    plot_redraw = true;
+}
+static void zoom_reset(void)
+{
+    scan_zoom = 1;
+    scan_center = (snapshot.config.scan_start_hz + (double)snapshot.config.scan_stop_hz) / 2;
+    zoom_refresh();
+}
+static void zoom_action(lv_event_t *e)
+{
+    const unsigned max = sdr_scan_max_zoom(snapshot.config.scan_start_hz, snapshot.config.scan_stop_hz);
+    const unsigned z = lv_event_get_user_data(e) ? scan_zoom * 2 : scan_zoom / 2;
+    if (z < 1 || z > max) return;
+    uint32_t lo, hi;
+    scan_window(&lo, &hi); /* Zoom about the middle of what is on screen. */
+    scan_center = (lo + (double)hi) / 2;
+    scan_zoom = z;
+    rf_dragging = false;
+    zoom_refresh();
 }
 static lv_obj_t *card(int l, int t, int w, int h)
 {
@@ -445,6 +523,8 @@ static void record(lv_event_t *e)
         return;
     }
     if(snapshot.config.mode==SDR_SCANNER){
+        /* One button: an edited range starts a new sweep, otherwise pause/resume. */
+        if(dirty){apply(NULL);return;}
         sdr_config_t c=snapshot.config;c.enabled=!c.enabled;
         if(!sdr_service_configure(&c,error,sizeof(error)))show_error(error);
         return;
@@ -453,6 +533,41 @@ static void record(lv_event_t *e)
         sdr_service_record_stop();
     else if (!sdr_service_record_start(error, sizeof(error)))
         show_error(error);
+}
+static bool seek_running(const sdr_status_t *s) { return s->seek_state == SDR_SEEK_SWEEP || s->seek_state == SDR_SEEK_VERIFY; }
+/* User data 0: Seek/Stop; +1/-1: next/previous station of the last search. */
+static void seek_action(lv_event_t *e)
+{
+    const int action = (int)(intptr_t)lv_event_get_user_data(e);
+    sdr_service_get_status(&snapshot);
+    show_error("");
+    char error[128];
+    if (!action) {
+        if (seek_running(&snapshot)) sdr_service_seek_stop();
+        else if (!sdr_service_seek_start(error, sizeof(error))) show_error(error);
+    } else if (!sdr_service_seek_step(action, error, sizeof(error))) show_error(error);
+}
+static void render_seek(void)
+{
+    const sdr_status_t *s = &snapshot;
+    const bool running = seek_running(s);
+    ui_label_set_text(seek_label, running ? "Stop" : "Seek");
+    lv_obj_set_state(seek_prev, LV_STATE_DISABLED, running || !s->seek_count);
+    lv_obj_set_state(seek_next, LV_STATE_DISABLED, running || !s->seek_count);
+    if (running) {
+        ui_label_set_text_fmt(seek_info, "%u%%  %.3f MHz\n%u found", s->seek_progress,
+                              s->seek_scan_hz / 1e6, s->seek_found);
+        return;
+    }
+    const sdr_seek_kind_t kind = sdr_seek_kind(s->config.mode);
+    sdr_seek_plan_t plan;
+    const uint32_t tolerance = sdr_seek_plan(kind, s->config.frequency_hz, &plan) ? plan.step_hz / 2 : 0;
+    const int at = sdr_seek_find(s->seek_station, s->seek_count, s->config.frequency_hz, tolerance);
+    if (at >= 0) ui_label_set_text_fmt(seek_info, "Station %d of %u", at + 1, s->seek_count);
+    else if (s->seek_count) ui_label_set_text_fmt(seek_info, "%u stations found", s->seek_count);
+    else if (s->seek_state == SDR_SEEK_FAILED) ui_label_set_text(seek_info, "Search failed: no RF samples");
+    else if (s->seek_state == SDR_SEEK_DONE) ui_label_set_text(seek_info, "No stations found");
+    else ui_label_set_text(seek_info, "Seek finds the stations in this band");
 }
 static void inspect_peak(lv_event_t *e)
 {
@@ -467,14 +582,16 @@ static void inspect_peak(lv_event_t *e)
 static void marker(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
-    if (code == LV_EVENT_PRESS_LOST) { rf_dragging = false; return; }
+    if (code == LV_EVENT_PRESS_LOST) { rf_dragging = rf_panning = false; return; }
     if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING && code != LV_EVENT_RELEASED) return;
     if (lv_screen_active() != screen) { rf_dragging = false; return; }
     lv_indev_t *d = lv_indev_active();
     if (!d || lv_indev_get_type(d) != LV_INDEV_TYPE_POINTER) return;
     sdr_service_get_status(&snapshot);
+    lv_point_t p;
+    lv_indev_get_point(d, &p);
     if (code == LV_EVENT_PRESSED) {
-        rf_dragging = false;
+        rf_dragging = rf_panning = false;
         if (snapshot.recording || snapshot.record_saving || snapshot.replaying) {
             show_error(ui_tr("Stop SD capture/replay before retuning"));
             return;
@@ -486,10 +603,14 @@ static void marker(lv_event_t *e)
         bool scan = snapshot.config.mode == SDR_SCANNER;
         if (view_epoch(&snapshot) != generation) return; /* Wait for the new plot to be drawn. */
         if ((!scan && !snapshot.streaming) || (scan && !snapshot.scan_coverage)) return;
-        rf_drag_left = scan ? snapshot.config.scan_start_hz :
-            snapshot.view_center_hz - snapshot.sample_rate_hz / 2.0;
-        rf_drag_span = scan ? snapshot.config.scan_stop_hz - snapshot.config.scan_start_hz : snapshot.sample_rate_hz;
+        /* A zoomed scan maps the press onto the visible window. */
+        uint32_t lo = 0, hi = 0;
+        if (scan) scan_window(&lo, &hi);
+        rf_drag_left = scan ? lo : snapshot.view_center_hz - snapshot.sample_rate_hz / 2.0;
+        rf_drag_span = scan ? hi - lo : snapshot.sample_rate_hz;
         if (rf_drag_span <= 0 || cw < 2) return;
+        rf_press_x = p.x;
+        rf_press_center = rf_drag_left + rf_drag_span / 2;
         rf_drag_epoch = view_epoch(&snapshot);
         rf_dragging = true;
         show_error("");
@@ -502,9 +623,21 @@ static void marker(lv_event_t *e)
         rf_dragging = false;
         return;
     }
-    lv_point_t p;
+    /* Zoomed in, a drag pans the sweep and only a tap tunes. */
+    if (snapshot.config.mode == SDR_SCANNER && scan_zoom > 1) {
+        const int dx = p.x - rf_press_x;
+        if (!rf_panning && (dx > x(12) || dx < -x(12))) rf_panning = true;
+        if (rf_panning) {
+            uint32_t lo, hi;
+            scan_center = rf_press_center - dx * rf_drag_span / (cw - 1);
+            scan_window(&lo, &hi);
+            scan_center = (lo + (double)hi) / 2;
+            plot_redraw = true;
+            if (code == LV_EVENT_RELEASED) rf_dragging = rf_panning = false;
+            return;
+        }
+    }
     lv_area_t a;
-    lv_indev_get_point(d, &p);
     lv_obj_get_coords(canvas, &a);
     int offset = p.x - a.x1;
     if (offset < 0) offset = 0;
@@ -699,8 +832,17 @@ static void layout(void)
     bool adsb = app == 1, sub = app == 2, iq=app==3;
     bool playback=iq&&replay_page;
     bool scanning=iq && !playback && lv_dropdown_get_selected(mode)==SDR_SCANNER;
+    bool capture=iq&&!playback&&!scanning;
+    /* IQ capture, replay, scan and the spectrum show no received content, so
+     * their status and buttons join the left column and the plot widens. */
+    const bool wide=iq||current==UI_APP_SPECTRUM;
+    plot_resize(wide);
+    if(!scanning&&scan_zoom!=1)zoom_reset();
+    lv_obj_set_flag(zoom_box,LV_OBJ_FLAG_HIDDEN,!scanning);
     lv_obj_set_flag(variant,LV_OBJ_FLAG_HIDDEN,!choice);
-    lv_obj_set_flag(mode_caption,LV_OBJ_FLAG_HIDDEN,!choice);
+    /* The IQ choice names itself; dropping its caption makes room for status. */
+    lv_obj_set_flag(mode_caption,LV_OBJ_FLAG_HIDDEN,!choice||iq);
+    lv_obj_set_y(variant,y(iq?103:125));
     if(choice){
         const unsigned m=lv_dropdown_get_selected(mode);
         ui_dropdown_set_options(variant,current==UI_APP_SSB?"USB\nLSB\nCW\nDSB\nDRM IF":
@@ -710,13 +852,21 @@ static void layout(void)
     }
     lv_obj_set_flag(decode,LV_OBJ_FLAG_HIDDEN,current!=UI_APP_SSB||
         (lv_dropdown_get_selected(mode)!=SDR_USB&&lv_dropdown_get_selected(mode)!=SDR_LSB));
-    lv_obj_set_y(freq_box,y(sub||choice?188:103));
+    lv_obj_set_y(freq_box,y(capture?157:sub||choice?188:103));
+    lv_obj_set_flag(bandwidth_box,LV_OBJ_FLAG_HIDDEN,current!=UI_APP_FM);
+    /* CW, DSB and DRM in the shortwave app have no station search. */
+    const bool seekable=!replay_page&&!sub&&(current==UI_APP_FM||current==UI_APP_AIRBAND||current==UI_APP_NFM||
+        current==UI_APP_SSB)&&sdr_seek_kind(lv_dropdown_get_selected(mode))!=SDR_SEEK_NONE;
+    lv_obj_set_flag(seek_box,LV_OBJ_FLAG_HIDDEN,!seekable);
     lv_obj_set_flag(freq_box,LV_OBJ_FLAG_HIDDEN,scanning||playback);
     lv_obj_set_flag(replay_controls,LV_OBJ_FLAG_HIDDEN,!playback);
-    lv_obj_set_flag(sd_hint,LV_OBJ_FLAG_HIDDEN,!iq||scanning||playback);
-    lv_obj_set_y(apply_button,y(scanning||playback||sub?432:398));
-    lv_obj_set_y(settings_button,y(scanning||playback||sub?486:466));
-    ui_label_set_text(lv_obj_get_child(apply_button,0),playback?ui_tr("Refresh SD card"):scanning?ui_tr("Start scan"):iq||sub?ui_tr("Connect RTL-SDR"):ui_tr("Apply frequency"));
+    /* Scan starts from its Pause/Resume button; replay refreshes from an icon. */
+    lv_obj_set_flag(apply_button,LV_OBJ_FLAG_HIDDEN,scanning||playback);
+    lv_obj_set_flag(refresh_button,LV_OBJ_FLAG_HIDDEN,!playback);
+    lv_obj_set_y(apply_button,y(capture?378:sub?432:398));
+    lv_obj_set_y(settings_button,y(iq||sub?486:466));
+    lv_obj_set_width(settings_button,x(playback?140:192));
+    ui_label_set_text(lv_obj_get_child(apply_button,0),iq||sub?ui_tr("Connect RTL-SDR"):ui_tr("Apply frequency"));
     if(scan_controls){
         lv_obj_set_parent(scan_controls,scanning?screen:advanced);
         lv_obj_set_pos(scan_controls,x(scanning?36:24),y(scanning?103:176));
@@ -743,14 +893,32 @@ static void layout(void)
         lv_obj_set_flag(map_buttons[n], LV_OBJ_FLAG_HIDDEN, !adsb);
     lv_obj_set_flag(network_button, LV_OBJ_FLAG_HIDDEN, !adsb);
     lv_obj_set_flag(details_box, LV_OBJ_FLAG_HIDDEN, adsb);
-    lv_obj_set_flag(details_title, LV_OBJ_FLAG_HIDDEN, adsb);
+    lv_obj_set_flag(details_title, LV_OBJ_FLAG_HIDDEN, adsb||wide);
+    /* Left-column status between the inputs and the buttons; render() places
+     * the right-column box of the other pages, which depends on the mode. */
+    if(wide){
+        /* Capture: six status lines between the frequency and Apply; its SD
+         * line names the card state, so no separate hint is needed. */
+        const int top=capture?246:scanning?280:playback?324:186,bottom=playback?424:iq?372:388;
+        lv_obj_set_pos(details_box,x(36),y(top));
+        lv_obj_set_size(details_box,x(192),y(bottom-top));
+    } else lv_obj_set_width(details_box,x(212));
+    lv_obj_set_width(text,x(wide?192:204));
     lv_obj_set_flag(record_button, LV_OBJ_FLAG_HIDDEN, !iq);
-    lv_obj_set_flag(work_progress,LV_OBJ_FLAG_HIDDEN,!iq||(!scanning&&!playback));
+    lv_obj_set_flag(work_progress,LV_OBJ_FLAG_HIDDEN,!scanning&&!playback);
+    lv_obj_set_y(work_progress,y(scanning?262:308));
     lv_obj_set_flag(scan_peak_button,LV_OBJ_FLAG_HIDDEN,!scanning);
     lv_obj_add_flag(wave_chart, LV_OBJ_FLAG_HIDDEN);
-    if (!adsb)
-        ui_label_set_text(details_title, sub ? ui_tr("Sub-GHz receiver") : playback?ui_tr("SD IQ replay"):scanning?ui_tr("Scan progress"):iq?ui_tr("SD IQ capture"):ui_tr("Received content"));
+    if (!adsb&&!wide)
+        ui_label_set_text(details_title, sub ? ui_tr("Sub-GHz receiver") : ui_tr("Received content"));
     map_dirty = true;
+}
+static void bandwidth_changed(lv_event_t *e)
+{
+    (void)e;
+    static const unsigned choices[] = {0, 180000, 130000, 100000, 80000};
+    const unsigned n = lv_dropdown_get_selected(fm_bandwidth);
+    if (n < sizeof(choices) / sizeof(choices[0])) sdr_service_set_fm_bandwidth(choices[n]);
 }
 static void variant_changed(lv_event_t *e)
 {
@@ -821,8 +989,8 @@ void sdr_display_init(lv_display_t *display)
     screen = lv_obj_create(NULL);
     ui_theme_screen(screen, UI_RECEIVER);
     card(20, 84, 224, 456);
-    card(260, 84, 484, 456);
-    card(760, 84, 244, 456);
+    plot_card = card(260, 84, 484, 456);
+    side_card = card(760, 84, 244, 456);
     mode_caption = small(screen, ui_tr("Receive mode"), 36, 103, 192);
     mode = dropdown(screen, ui_tr("USB\nLSB\nAM\nWFM\nNFM\nSpectrum\nADS-B aircraft\nBand scan\nSub-GHz receiver\nIQ capture to SD\nCW\nDSB\nSAM\nDRM IF\nAIS\nLBJ\nSD IQ replay"), 36, 125, 192,
                     mode_changed);
@@ -836,8 +1004,21 @@ void sdr_display_init(lv_display_t *display)
     freq_box=lv_obj_create(screen);lv_obj_remove_style_all(freq_box);
     lv_obj_set_pos(freq_box,x(36),y(188));lv_obj_set_size(freq_box,x(192),y(75));
     freq = input(freq_box, ui_tr("Receive frequency / MHz"), 0, 0, 192);
+    bandwidth_box=lv_obj_create(screen);lv_obj_remove_style_all(bandwidth_box);
+    lv_obj_set_pos(bandwidth_box,x(36),y(196));lv_obj_set_size(bandwidth_box,x(192),y(75));
+    small(bandwidth_box,ui_tr("FM filter bandwidth"),0,0,192);
+    fm_bandwidth=dropdown(bandwidth_box,ui_tr("Auto\n180 kHz\n130 kHz\n100 kHz\n80 kHz"),0,23,192,bandwidth_changed);
+    /* Below the frequency (and the FM filter), above Apply. */
+    seek_box=lv_obj_create(screen);lv_obj_remove_style_all(seek_box);
+    lv_obj_remove_flag(seek_box,LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(seek_box,x(36),y(288));lv_obj_set_size(seek_box,x(192),y(100));
+    seek_prev=button(seek_box,LV_SYMBOL_PREV,0,0,48,false,seek_action,(void *)(intptr_t)-1);
+    seek_button=button(seek_box,ui_tr("Seek"),56,0,80,true,seek_action,NULL);
+    seek_label=lv_obj_get_child(seek_button,0);
+    seek_next=button(seek_box,LV_SYMBOL_NEXT,144,0,48,false,seek_action,(void *)(intptr_t)1);
+    seek_info=small(seek_box,"",0,52,192);
+    lv_obj_add_flag(seek_box,LV_OBJ_FLAG_HIDDEN);
     sub_band_info=small(screen,"",776,486,212);
-    sd_hint=small(screen,ui_tr("SD card status"),36,271,192);
     replay_controls=lv_obj_create(screen);lv_obj_remove_style_all(replay_controls);
     lv_obj_set_pos(replay_controls,x(36),y(188));lv_obj_set_size(replay_controls,x(192),y(155));
     small(replay_controls,ui_tr("SD IQ file / newest first"),0,0,192);
@@ -865,10 +1046,12 @@ void sdr_display_init(lv_display_t *display)
         lv_canvas_set_buffer(key_canvas, key_pixels, kw, kh, LV_COLOR_FORMAT_RGB565);
     }
     lv_obj_set_pos(key_canvas, x(47), y(3));
-    cw = x(452);
+    mw = cw = x(452);
     ch = y(340);
-    pixels = heap_caps_aligned_alloc(LV_DRAW_BUF_ALIGN, LV_CANVAS_BUF_SIZE(cw, ch, 16, LV_DRAW_BUF_STRIDE_ALIGN),
+    /* Sized once for the wide plot; plot_resize() re-points the canvas. */
+    pixels = heap_caps_aligned_alloc(LV_DRAW_BUF_ALIGN, LV_CANVAS_BUF_SIZE(x(712), ch, 16, LV_DRAW_BUF_STRIDE_ALIGN),
                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    scan_row = heap_caps_calloc(1, x(712), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     canvas = lv_canvas_create(screen);
     lv_obj_set_pos(canvas, x(276), y(134));
     if (pixels)
@@ -903,13 +1086,27 @@ void sdr_display_init(lv_display_t *display)
     lv_chart_set_range(wave_chart, LV_CHART_AXIS_PRIMARY_Y, -32768, 32767);
     wave_series = lv_chart_add_series(wave_chart, lv_color_hex(UI_ACCENT), LV_CHART_AXIS_PRIMARY_Y);
     lv_obj_set_style_size(wave_chart, 0, 0, LV_PART_INDICATOR);
-    record_button = button(screen, ui_tr("Capture IQ"), 776, 478, 212, false, record, NULL);
+    /* The IQ pages are all wide, so their controls live in the left column. */
+    record_button = button(screen, ui_tr("Capture IQ"), 36, 432, 192, false, record, NULL);
     record_label = lv_obj_get_child(record_button, 0);
-    work_progress=lv_bar_create(screen);lv_obj_set_pos(work_progress,x(776),y(447));
-    lv_obj_set_size(work_progress,x(212),y(10));lv_bar_set_range(work_progress,0,100);
+    work_progress=lv_bar_create(screen);lv_obj_set_pos(work_progress,x(36),y(262));
+    lv_obj_set_size(work_progress,x(192),y(10));lv_bar_set_range(work_progress,0,100);
     lv_obj_set_style_bg_color(work_progress,lv_color_hex(UI_EDGE),LV_PART_MAIN);
     lv_obj_set_style_bg_color(work_progress,lv_color_hex(UI_ACCENT),LV_PART_INDICATOR);
-    scan_peak_button=button(screen,ui_tr("Inspect strongest"),776,390,212,false,inspect_peak,NULL);
+    scan_peak_button=button(screen,ui_tr("Inspect strongest"),36,378,192,false,inspect_peak,NULL);
+    refresh_button=button(screen,LV_SYMBOL_REFRESH,184,486,44,false,apply,NULL);
+    lv_obj_add_flag(refresh_button,LV_OBJ_FLAG_HIDDEN);
+    /* Zoom sits between the plot title and the colour key of the wide plot. */
+    zoom_box=lv_obj_create(screen);lv_obj_remove_style_all(zoom_box);
+    lv_obj_remove_flag(zoom_box,LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(zoom_box,x(560),y(96));lv_obj_set_size(zoom_box,x(176),y(34));
+    zoom_out=button(zoom_box,"-",0,0,48,false,zoom_action,NULL);
+    zoom_label=label(zoom_box,"1×",48,6,80);
+    lv_obj_set_style_text_align(zoom_label,LV_TEXT_ALIGN_CENTER,0);
+    zoom_in=button(zoom_box,"+",128,0,48,false,zoom_action,(void *)1);
+    lv_obj_t *zoom_buttons[]={zoom_out,zoom_in};
+    for(unsigned n=0;n<2;++n){lv_obj_set_height(zoom_buttons[n],y(34));lv_obj_set_ext_click_area(zoom_buttons[n],6);}
+    lv_obj_add_flag(zoom_box,LV_OBJ_FLAG_HIDDEN);
     status = label(screen, ui_tr("USB receiver not connected"), 20, 553, 984);
     metrics = small(screen, "", 20, 581, 984);
     /* Action failures temporarily use the existing footer; normal operation
@@ -917,14 +1114,14 @@ void sdr_display_init(lv_display_t *display)
     error_label = small(screen, "", 20, 553, 984);
     lv_obj_set_style_text_color(error_label, lv_color_hex(0xF6B36B), 0);
     lv_obj_add_flag(error_label, LV_OBJ_FLAG_HIDDEN);
-    map_pixels = heap_caps_aligned_alloc(LV_DRAW_BUF_ALIGN, LV_CANVAS_BUF_SIZE(cw, ch, 16, LV_DRAW_BUF_STRIDE_ALIGN),
+    map_pixels = heap_caps_aligned_alloc(LV_DRAW_BUF_ALIGN, LV_CANVAS_BUF_SIZE(mw, ch, 16, LV_DRAW_BUF_STRIDE_ALIGN),
                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     aircraft_snapshot =
         heap_caps_calloc(ADSB_MAX_AIRCRAFT, sizeof(*aircraft_snapshot), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     map_canvas = lv_canvas_create(screen);
     lv_obj_set_pos(map_canvas, x(276), y(134));
     if (map_pixels)
-        lv_canvas_set_buffer(map_canvas, map_pixels, cw, ch, LV_COLOR_FORMAT_RGB565);
+        lv_canvas_set_buffer(map_canvas, map_pixels, mw, ch, LV_COLOR_FORMAT_RGB565);
     lv_obj_add_flag(map_canvas, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(map_canvas, map_pan, LV_EVENT_PRESSING, NULL);
     map_caption = label(screen, ui_tr("Aircraft map"), 276, 101, 452);
@@ -1046,8 +1243,8 @@ static void render_aircraft(void)
     map_dirty = false;
     aircraft_count = sdr_service_get_aircraft(aircraft_snapshot, ADSB_MAX_AIRCRAFT);
     if (map_auto)
-        sdr_map_fit(&map_view, cw, ch, aircraft_snapshot, aircraft_count);
-    const map_tiles_state_t tiles = map_tiles_draw(map_pixels, cw, ch, &map_view);
+        sdr_map_fit(&map_view, mw, ch, aircraft_snapshot, aircraft_count);
+    const map_tiles_state_t tiles = map_tiles_draw(map_pixels, mw, ch, &map_view);
     double meters = sdr_map_meters_per_pixel(&map_view) * 80;
     ui_label_set_text_fmt(map_scale, meters >= 1000 ? "%.1f km  %s" : "%.0f m  %s",
                           meters >= 1000 ? meters / 1000 : meters, map_tiles_attribution());
@@ -1077,12 +1274,12 @@ static void render_aircraft(void)
         if (a->has_position)
         {
             ++positioned;
-            if (sdr_map_project(&map_view, cw, ch, a->latitude, a->longitude, &px, &py))
+            if (sdr_map_project(&map_view, mw, ch, a->latitude, a->longitude, &px, &py))
             {
                 lv_obj_remove_flag(aircraft_pins[n], LV_OBJ_FLAG_HIDDEN);
-                sdr_map_marker(map_pixels, cw, ch, px, py, a->has_heading ? a->heading_degrees : 0, selected);
+                sdr_map_marker(map_pixels, mw, ch, px, py, a->has_heading ? a->heading_degrees : 0, selected);
                 ui_label_set_text(aircraft_pins[n], a->callsign[0] ? a->callsign : a->icao);
-                lv_obj_set_pos(aircraft_pins[n], px > cw - 126 ? px - 116 : px + 10, py > ch - 20 ? ch - 20 : py);
+                lv_obj_set_pos(aircraft_pins[n], px > mw - 126 ? px - 116 : px + 10, py > ch - 20 ? ch - 20 : py);
             }
         }
     }
@@ -1117,12 +1314,12 @@ void sdr_display_render(const display_state_t *state)
         if(!snapshot.sd.file_count)lv_dropdown_add_option(sd_files,ui_tr("No SD IQ files"),LV_DROPDOWN_POS_LAST);
         lv_dropdown_set_selected(sd_files,choice);sd_catalog=snapshot.sd.catalog_generation;
     }
-    ui_label_set_text_fmt(sd_hint,snapshot.sd.mounted?ui_tr("SD ready / %lu MiB free"):ui_tr("No SD / Replay > Refresh"),(unsigned long)snapshot.sd.free_mb);
     if (generation != view_epoch(&snapshot))
     {
         rf_dragging = false;
         generation = view_epoch(&snapshot);
         signal_floor_q8 = -1;
+        zoom_reset(); /* A new range or mode starts from the whole scan. */
         if (!dirty)
             fill(&snapshot.config);
         if (pixels)
@@ -1150,25 +1347,35 @@ void sdr_display_render(const display_state_t *state)
     lv_obj_set_flag(rf_empty, LV_OBJ_FLAG_HIDDEN, snapshot.streaming ||
         snapshot.replay_source || (snapshot.config.mode==SDR_SCANNER && snapshot.scan_coverage));
     const sdr_config_t *c = &snapshot.config;
-    lv_obj_set_style_text_font(text,app==2||app==3||c->mode==SDR_AIS||c->mode==SDR_LBJ?&ui_font_14:&ui_font_18,0);
+    /* Setting a font restyles the label, so only do it when the page changes. */
+    const lv_font_t *font=plot_wide||app==2||c->mode==SDR_AIS||c->mode==SDR_LBJ?&ui_font_14:&ui_font_18;
+    if(lv_obj_get_style_text_font(text,0)!=font)lv_obj_set_style_text_font(text,font,0);
     if(c->mode==SDR_SCANNER&&!c->enabled)
         ui_label_set_text(status,ui_tr("Scan paused / measured peaks retained"));
+    if(!lv_obj_has_flag(seek_box,LV_OBJ_FLAG_HIDDEN))render_seek();
+    /* A waterfall line repaints ~140k px (~60 ms of LVGL time). Pause the
+     * scroll while a finger is down and just after so taps redraw first. */
+    bool touching = lv_display_get_inactive_time(NULL) < 300;
     bool fm = app == 0 && (c->mode == SDR_WFM || c->mode == SDR_NFM || c->mode == SDR_AM);
     lv_obj_set_flag(wave_chart, LV_OBJ_FLAG_HIDDEN, !fm);
-    int top = fm ? 242 : 140;
-    lv_obj_set_pos(details_box, x(776), y(top));
-    lv_obj_set_height(details_box, y((app==3?(c->mode==SDR_SCANNER?380:435):app==2?476:522)-top));
+    if(!plot_wide){ /* layout() fixes the left-column box of the wide pages. */
+        int top = fm ? 242 : 140;
+        lv_obj_set_pos(details_box, x(776), y(top));
+        lv_obj_set_height(details_box, y((app==2?476:522)-top));
+    }
+    /* The wide pages' status sits in a short left-column box: the file,
+     * frequency and mode already show in the controls above it. */
     if(replay_page){
-        ui_label_set_text_fmt(text,ui_tr("%s\n\n%s\n%.3f / %.3f s\n%.3f MHz / %s\nGaps: %lu\n\nSD files: %lu\n%lu MiB free\nRecorded IQ / no live RF"),
-            snapshot.sd.file[0]?snapshot.sd.file:ui_tr("Select a saved IQ file"),ui_tr(snapshot.sd.message),
+        ui_label_set_text_fmt(text,ui_tr("%s\n%.1f / %.1f s, gaps %lu\n%.3f MHz / %s"),
+            snapshot.sd.message[0]?ui_tr(snapshot.sd.message):ui_tr("Select a saved IQ file"),
             snapshot.sd.replay_bytes/(2.0*SDR_IQ_RATE),snapshot.sd.replay_total/(2.0*SDR_IQ_RATE),
-            snapshot.sd.frequency_hz/1e6,ui_tr(sdr_mode_name(c->mode)),(unsigned long)snapshot.sd.gaps,
-            (unsigned long)snapshot.sd.file_count,(unsigned long)snapshot.sd.free_mb);
+            (unsigned long)snapshot.sd.gaps,snapshot.sd.frequency_hz/1e6,ui_tr(sdr_mode_name(c->mode)));
     }
     else if (fm)
     {
-        for (unsigned n = 0; n < 64; n++)
-            lv_chart_set_value_by_id(wave_chart, wave_series, n, snapshot.waveform[n]);
+        if (!touching)
+            for (unsigned n = 0; n < 64; n++)
+                lv_chart_set_value_by_id(wave_chart, wave_series, n, snapshot.waveform[n]);
         ui_label_set_text_fmt(text, ui_tr("%s / %.3f MHz\n\n48 kHz mono audio\nLevel %u / 32768\n%s"), ui_tr(sdr_mode_name(c->mode)),
                               c->frequency_hz / 1e6, snapshot.audio_level, c->monitor ? ui_tr("Speaker on") : ui_tr("Speaker off"));
     }
@@ -1193,8 +1400,7 @@ void sdr_display_render(const display_state_t *state)
     else if (c->mode == SDR_RECORD)
         ui_label_set_text_fmt(
             text,
-            ui_tr("RTL-SDR / %.3f MHz\n288 kS/s / CU8 IQ\n\n%s\nCapture: %.3f MHz\n%lu KiB / %.3f s\nGaps: %lu\n\nSD: %s"),
-            snapshot.active_frequency_hz/1e6,
+            ui_tr("%s\nCapture: %.3f MHz\n%lu KiB / %.3f s\nGaps: %lu\nSD: %s"),
             snapshot.record_status[0]?ui_tr(snapshot.record_status):ui_tr("Connect receiver, then capture."),
             snapshot.record_frequency_hz/1e6,
             (unsigned long)(snapshot.record_bytes/1024),snapshot.record_bytes/(2.0*SDR_IQ_RATE),
@@ -1202,10 +1408,13 @@ void sdr_display_render(const display_state_t *state)
             snapshot.sd.file[0]?snapshot.sd.file:ui_tr("Insert SD card, then Refresh"));
     else if (c->mode == SDR_SCANNER)
         ui_label_set_text_fmt(
-            text, ui_tr("%s / %.3f MHz\nStep %lu / %lu\nSweeps %lu / Seen %lu%%\n\nStrongest: %.3f MHz\nPeak hold / real USB IQ"),
-            !c->enabled?ui_tr("Paused"):snapshot.streaming?ui_tr("Measuring"):ui_tr("Tuning / waiting"),snapshot.active_frequency_hz/1e6,
-            (unsigned long)snapshot.scan_step,(unsigned long)snapshot.scan_steps,
-            (unsigned long)snapshot.scan_sweeps,(unsigned long)snapshot.scan_coverage,snapshot.scan_peak_hz/1e6);
+            text, ui_tr("%s / %lu%% seen\nStep %lu / %lu, sweep %lu\nNow %.3f MHz\nPeak %.3f MHz"),
+            !c->enabled?ui_tr("Paused"):snapshot.streaming?ui_tr("Measuring"):ui_tr("Tuning / waiting"),
+            (unsigned long)snapshot.scan_coverage,(unsigned long)snapshot.scan_step,(unsigned long)snapshot.scan_steps,
+            (unsigned long)snapshot.scan_sweeps,snapshot.active_frequency_hz/1e6,snapshot.scan_peak_hz/1e6);
+    else if (c->mode == SDR_WATERFALL)
+        ui_label_set_text_fmt(text, ui_tr("%s / %.3f MHz\n%.0f kHz span\n\nTap or drag the waterfall to tune"),
+            ui_tr(sdr_mode_name(c->mode)), c->frequency_hz / 1e6, snapshot.sample_rate_hz / 1e3);
     else if (c->decode && state->content_type != CONTENT_TEXT)
     {
         content_status_t content;
@@ -1223,56 +1432,84 @@ void sdr_display_render(const display_state_t *state)
                               c->decode ? psk_mode_name(state->selected_psk_mode) : ui_tr("Spectrum inspection"),
                               c->decode ? state->text : ui_tr("Enable Modem decode for USB / LSB digital reception."));
     bool scanning=c->mode==SDR_SCANNER;
+    /* An edited scan range turns Pause/Resume into the primary Start button. */
+    const bool start=scanning&&dirty;
     ui_label_set_text(record_label, replay_page?(snapshot.replaying?ui_tr("Stop SD replay"):ui_tr("Play SD file")):
-        scanning?(c->enabled?ui_tr("Pause scan"):ui_tr("Resume scan")):
+        start?ui_tr("Start scan"):scanning?(c->enabled?ui_tr("Pause scan"):ui_tr("Resume scan")):
         snapshot.record_saving?ui_tr("Finalizing SD..."):snapshot.recording?ui_tr("Stop / save SD"):ui_tr("Capture to SD"));
-    lv_obj_set_state(record_button,LV_STATE_DISABLED,dirty || (!scanning &&
-        (c->mode!=SDR_RECORD || !snapshot.streaming || snapshot.record_saving || !snapshot.sd.mounted || snapshot.replay_source)));
+    if(start!=record_primary){record_primary=start;ui_theme_button(record_button,start);}
+    lv_obj_set_state(record_button,LV_STATE_DISABLED,!scanning && (dirty ||
+        c->mode!=SDR_RECORD || !snapshot.streaming || snapshot.record_saving || !snapshot.sd.mounted || snapshot.replay_source));
     if(replay_page)lv_obj_set_state(record_button,LV_STATE_DISABLED,!snapshot.replaying&&
         (!snapshot.sd.mounted||!snapshot.sd.file_count||snapshot.sd.state!=SDR_SD_IDLE));
     lv_obj_set_state(sd_files,LV_STATE_DISABLED,snapshot.sd.state!=SDR_SD_IDLE);
     lv_obj_set_state(sd_mode,LV_STATE_DISABLED,snapshot.sd.state!=SDR_SD_IDLE);
-    lv_obj_set_state(apply_button,LV_STATE_DISABLED,replay_page&&snapshot.sd.state!=SDR_SD_IDLE);
+    lv_obj_set_state(refresh_button,LV_STATE_DISABLED,snapshot.sd.state!=SDR_SD_IDLE);
     lv_obj_set_state(scan_peak_button,LV_STATE_DISABLED,dirty||!snapshot.scan_peak_hz);
     lv_bar_set_value(work_progress,replay_page?(snapshot.sd.replay_total?(uint64_t)snapshot.sd.replay_bytes*100/snapshot.sd.replay_total:0):
         scanning?snapshot.scan_coverage:0,LV_ANIM_OFF);
     uint32_t center = snapshot.view_center_hz, span = snapshot.sample_rate_hz;
-    uint32_t dial = snapshot.active_frequency_hz;
-    double left = c->mode == SDR_SCANNER ? c->scan_start_hz : center - span / 2.0,
-           right = c->mode == SDR_SCANNER ? c->scan_stop_hz : center + span / 2.0;
-    if (!rf_dragging) {
+    uint32_t dial = snapshot.active_frequency_hz, lo = 0, hi = 0;
+    if (scanning) scan_window(&lo, &hi); /* The zoomed part of the scan range. */
+    double left = scanning ? lo : center - span / 2.0, right = scanning ? hi : center + span / 2.0;
+    if (!rf_dragging || rf_panning) {
         int cursor_x = right > left ? (int)llround((dial - left) * (cw - 1) / (right - left)) : cw / 2;
         if (cursor_x < 0) cursor_x = 0;
         if (cursor_x > cw - 2) cursor_x = cw - 2;
         lv_obj_set_x(rf_cursor, cursor_x);
-        lv_obj_set_flag(rf_cursor, LV_OBJ_FLAG_HIDDEN, !snapshot.streaming && !snapshot.replay_source &&
-            !(c->mode == SDR_SCANNER && snapshot.scan_coverage));
+        /* A zoomed scan hides the hop cursor instead of pinning it to an edge. */
+        lv_obj_set_flag(rf_cursor, LV_OBJ_FLAG_HIDDEN, (!snapshot.streaming && !snapshot.replay_source &&
+            !(scanning && snapshot.scan_coverage)) || (scanning && (dial < lo || dial > hi)));
     }
     /* Anchor each label to the plot, independent of proportional glyph widths.
-     * The endpoints describe the displayed band boundaries, including scan. */
-    ui_label_set_text_fmt(axis_values[0], "%.3f", left / 1e6);
-    ui_label_set_text_fmt(axis_values[1], "%.3f", (left + right) / 2e6);
-    ui_label_set_text_fmt(axis_values[2], "%.3f", right / 1e6);
-    if (pixels && sequence != snapshot.waterfall_sequence && snapshot.streaming)
+     * The endpoints describe the displayed band boundaries, including scan.
+     * Labels re-render on every set, so only touch them when the band moves. */
+    if (left != axis_left || right != axis_right) {
+        static const double at[] = {0, .5, 1, .25, .75};
+        axis_left = left;
+        axis_right = right;
+        for (unsigned n = 0; n < 5; ++n)
+            ui_label_set_text_fmt(axis_values[n], "%.3f", (left + (right - left) * at[n]) / 1e6);
+    }
+    /* A zoom, pan or resize redraws the scan from stored peaks without a new
+     * hop; other modes simply wait for their next FFT row. */
+    const bool fresh = !touching && sequence != snapshot.waterfall_sequence && snapshot.streaming;
+    if (!scanning) plot_redraw = false;
+    if (pixels && (fresh || (plot_redraw && snapshot.scan_coverage)))
     {
-        sequence = snapshot.waterfall_sequence;
-        const uint8_t *bins = c->mode == SDR_SCANNER ? snapshot.scan : snapshot.fft;
-        uint8_t floor = ui_theme_signal_floor(bins, SDR_FFT_BINS, &signal_floor_q8);
+        if (fresh) sequence = snapshot.waterfall_sequence;
+        const uint8_t *bins = scanning ? snapshot.scan : snapshot.fft;
+        unsigned count = SDR_FFT_BINS;
+        /* The floor follows the whole range, so zooming keeps the contrast; a
+         * redraw reuses it instead of advancing the smoothing. */
+        uint8_t floor = fresh || signal_floor_q8 < 0 ? ui_theme_signal_floor(bins, SDR_FFT_BINS, &signal_floor_q8)
+                                                     : (uint8_t)(signal_floor_q8 / 256);
+        if (scanning && scan_row) {
+            sdr_service_scan_view(lo, hi, scan_row, (unsigned)cw);
+            bins = scan_row;
+            count = (unsigned)cw;
+        }
         int plot = y(64);
-        memmove(pixels + (size_t)(plot + 1) * cw, pixels + (size_t)plot * cw, (size_t)(ch - plot - 1) * cw * 2);
+        if (fresh)
+            memmove(pixels + (size_t)(plot + 1) * cw, pixels + (size_t)plot * cw, (size_t)(ch - plot - 1) * cw * 2);
         memset(pixels, 0, (size_t)plot * cw * 2);
         for (int col = 0; col < cw; col++)
         {
-            unsigned v = bins[(unsigned)col * SDR_FFT_BINS / cw];
-            /* Preserve narrow peaks when 512 FFT bins fit into 452 pixels. */
-            for (unsigned n = (unsigned)col * SDR_FFT_BINS / cw + 1;
-                 n < (unsigned)(col + 1) * SDR_FFT_BINS / cw; ++n)
+            const unsigned first = (unsigned)col * count / cw, end = (unsigned)(col + 1) * count / cw;
+            unsigned v = bins[first];
+            /* Preserve narrow peaks when more bins than pixels share a column. */
+            for (unsigned n = first + 1; n < end; ++n)
                 if (bins[n] > v) v = bins[n];
             pixels[(size_t)plot * cw + col] = color(ui_theme_signal_level(v, floor));
             int h = (int)v * (plot - 2) / 255;
             for (int row = plot - 2; row > plot - 2 - h; row--)
                 pixels[(size_t)row * cw + col] = 0x6DFC;
         }
+        /* Older rows belong to another window: restart the history from now. */
+        if (plot_redraw)
+            for (int row = plot + 1; row < ch; ++row)
+                memcpy(pixels + (size_t)row * cw, pixels + (size_t)plot * cw, (size_t)cw * 2);
+        plot_redraw = false;
         lv_obj_invalidate(canvas);
     }
 }

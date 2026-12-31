@@ -442,6 +442,7 @@ static control_cmd_t poll_serial_command(const display_state_t *display_state)
                     const char *cmd = s_serial_cmd[0] == '@' ? s_serial_cmd + 1 : s_serial_cmd;
                     if (sdr_serial_command(cmd)) {
                         /* Same service validation/interlock as the LCD and Web. */
+                    } else if (display_serial_command(cmd)) {
                     } else if (handle_capture_command(cmd)) {
                         ESP_LOGI(TAG, "serial capture command: %s", s_serial_cmd);
                     } else if (parse_serial_control_command(s_serial_cmd, display_state, &event)) {

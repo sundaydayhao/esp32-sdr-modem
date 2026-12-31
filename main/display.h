@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -32,6 +33,7 @@ typedef struct {
 esp_err_t display_init(void);
 void display_append_text(display_state_t *state, const char *text);
 void display_render(const display_state_t *state, const spectrum_t *spectrum);
+bool display_serial_command(const char *command);
 int display_take_tone_selection(int *tone_hz);
 int display_take_mode_selection(psk_mode_t *mode);
 int display_take_role_selection(int *display_role);

@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "board_config.h"
 #include "bsp/esp-bsp.h"
@@ -130,7 +131,9 @@ esp_err_t display_init(void)
             .sw_rotate = true,
         },
     };
-    cfg.lvgl_port_cfg.task_affinity = 1;
+    /* Core 1 belongs to the DSP task (priority 7, busy during WFM). LVGL there
+     * waits behind it, so frames and touches lag while core 0 is idle. */
+    cfg.lvgl_port_cfg.task_affinity = 0;
     lv_display_t *disp = bsp_display_start_with_config(&cfg);
     if (!disp) {
         return ESP_FAIL;
@@ -227,6 +230,13 @@ void display_render(const display_state_t *state, const spectrum_t *spectrum)
 {
     if (!state || !s_waterfall_canvas || !bsp_display_lock(0)) return;
     sdr_display_render(state);
+    /* The modem page is one of many apps; laying out its hidden widgets every
+     * 100 ms holds the LVGL lock that touch input waits for. Its state lives
+     * in display_state_t, so the first render after opening catches up. */
+    if (lv_screen_active() != lv_obj_get_screen(s_waterfall_canvas)) {
+        bsp_display_unlock();
+        return;
+    }
     ui_label_set_text(s_input_hint, s_source_error[0] && lv_tick_elaps(s_source_error_tick) < 5000 ?
         ui_tr(s_source_error) : sdr_display_modem_hint());
     const int is_tx = state->display_role != 0;
@@ -333,6 +343,31 @@ void display_render(const display_state_t *state, const spectrum_t *spectrum)
     if (mode && !s_has_pending_mode) s_selected_mode = mode->id;
     if (!lv_dropdown_is_open(s_mode_dropdown) && s_mode_level == 0) mode_show_families();
     bsp_display_unlock();
+}
+
+/* Hardware tests drive the screens without a finger on the panel. */
+bool display_serial_command(const char *command)
+{
+    unsigned app;
+    char extra;
+    const bool home = !strcasecmp(command, "UI HOME");
+    if (!home && (sscanf(command, "UI APP %u %c", &app, &extra) != 1 || app >= UI_APP_COUNT)) {
+        if (strncasecmp(command, "UI", 2) || (command[2] && command[2] != ' ')) return false;
+        printf("[ui-error] UI HOME|APP <0..%u>\n", (unsigned)UI_APP_COUNT - 1);
+        return true;
+    }
+    char error[128] = "";
+    bool ok = true;
+    const uint32_t start = lv_tick_get();
+    bsp_display_lock(0);
+    if (home) ui_theme_open(UI_HOME);
+    else if (app == UI_APP_MODEM) ui_theme_open(UI_MODEM);
+    else if (app == UI_APP_NETWORK) sdr_display_open_network(UI_HOME);
+    else ok = sdr_display_open_app((ui_app_t)app, error, sizeof(error));
+    bsp_display_unlock();
+    if (ok) printf("[ui-ok] %s in %lu ms\n", command, (unsigned long)lv_tick_elaps(start));
+    else printf("[ui-error] %s\n", error);
+    return true;
 }
 
 int display_take_tone_selection(int *tone_hz)

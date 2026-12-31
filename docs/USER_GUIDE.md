@@ -28,6 +28,10 @@
 
 单独改频率后点“应用频率”，瀑布图上点击或横向拖动、松手即调谐。短波 SSB 用下拉框选 USB/LSB/CW/DSB/DRM 中频输出，航空波段选 AM/SAM，IQ 录放用下拉框选采集或重放。音量和监听开关在“接收设置”里，只影响板上扬声器。
 
+FM、航空波段、窄带 FM 和短波 SSB 应用左侧有“搜台”：扫一遍当前波段，调到信噪比最高的电台，两侧按钮在找到的电台间前后切换，再按一次停止。波段按表盘频率选：FM 87.5～108 MHz（一轮约 45 秒）；航空 118～137 MHz 或中波 531～1602 kHz，其他 AM 频率搜 ±500 kHz；NFM 用所在的 2 m、70 cm 业余、海事或 409/446 MHz 对讲频段，否则搜 ±1 MHz；SSB 用所在的业余频段，否则搜 ±100 kHz。
+
+FM 应用的“FM 滤波带宽”默认自动，弱台时收窄信道滤波以减小噪声，也可以固定为 180/130/100/80 kHz。频段扫描的“−/+”按钮放大频率轴，范围大时看得更清楚。
+
 | 接收方式 | 说明 |
 | --- | --- |
 | WFM / NFM / AM | 监听；WFM 为单声道、50 µs 去加重，无立体声和 RDS |
@@ -102,7 +106,11 @@ USB Serial/JTAG，一行一条，可带 `@` 前缀。
 | --- | --- |
 | `SDR STATUS` | 配置、USB/IQ 计数、丢块、内存 |
 | `SDR ON` / `SDR OFF` | 开关接收 |
-| `SDR FM <Hz>` / `NFM <Hz>` / `IQ <Hz>` | 调谐到指定模式 |
+| `SDR FM <Hz>` / `NFM` / `AM` / `USB` / `LSB` / `CW` / `DSB` / `SAM` / `DRM` / `IQ <Hz>` | 调谐到指定模式 |
+| `SDR SEEK` / `SEEK STOP` | 在当前模式（FM、AM、NFM、USB、LSB）的波段内自动搜台 / 停止 |
+| `SDR SEEK NEXT` / `SEEK PREV` / `SEEK LIST` | 切到下一个 / 上一个已找到的电台，列出电台 |
+| `SDR TUNER [BW TV\|RATE\|<Hz>] [VGA LEGACY\|AUTO\|<0..15>] [RTLAGC ON\|OFF] [OFFSET ON\|OFF]` | 调谐器中频带宽、VGA 增益、RTL AGC、偏置调谐；`SDR TUNER DEFAULT` 恢复默认（TV 带宽、VGA 自动、RTL AGC 关、偏置调谐开）；重启复位 |
+| `UI HOME` / `UI APP <0..12>` | 回到主页 / 打开第 n 个应用（硬件测试用） |
 | `SDR SCAN <起Hz> <止Hz>` | 扫描 |
 | `SDR ADSB` / `SDR AIRCRAFT` | 接收 ADS-B / 打印飞机表 |
 | `SDR PRESET <0..4>` | Sub-GHz 预设 |

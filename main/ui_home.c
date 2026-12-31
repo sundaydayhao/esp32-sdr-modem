@@ -4,6 +4,7 @@
 #include "sdr_service.h"
 #include "ui_i18n.h"
 #include "ui_theme.h"
+#include <limits.h>
 #include <stdint.h>
 
 typedef struct {
@@ -54,8 +55,15 @@ static void refresh(lv_timer_t *timer)
         running = UI_APP_COUNT; /* RF is off: highlight nothing. */
         ui_label_set_text(radio_label, ui_tr(radio->usb_status));
     }
-    for (unsigned n = 0; n < UI_APP_COUNT; ++n)
-        lv_obj_set_style_border_color(tiles[n], lv_color_hex(n == (unsigned)running ? UI_ACCENT : UI_EDGE), 0);
+    /* A style write invalidates the tile even when the colour is unchanged,
+     * which redrew the whole grid four times a second. */
+    static unsigned highlighted = UINT_MAX;
+    if (highlighted != (unsigned)running) {
+        for (unsigned n = 0; n < UI_APP_COUNT; ++n)
+            if (n == highlighted || n == (unsigned)running)
+                lv_obj_set_style_border_color(tiles[n], lv_color_hex(n == (unsigned)running ? UI_ACCENT : UI_EDGE), 0);
+        highlighted = (unsigned)running;
+    }
     if (notice_tick && lv_tick_elaps(notice_tick) > 4000) {
         notice_tick = 0;
         lv_label_set_text(notice, "");

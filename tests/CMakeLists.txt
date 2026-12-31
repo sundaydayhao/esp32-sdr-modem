@@ -13,8 +13,8 @@ add_compile_options(-O2 -g -UNDEBUG)
 
 # Portable firmware modules. A test links only the objects it references.
 set(PORTABLE
-    adsb audio_decim dsp modem_image provision_codec psk_codec psk_modes psk_rx psk_tx rsid rx_history
-    sdr_audio_stream sdr_demod sdr_digital sdr_map sdr_ook sdr_presets sdr_record sdr_scan sdr_types
+    adsb audio_decim dsp modem_image provision_codec psk_codec psk_modes psk_rx psk_tx rsid rtlsdr_tuner rx_history
+    sdr_audio_stream sdr_demod sdr_digital sdr_map sdr_ook sdr_presets sdr_record sdr_scan sdr_seek sdr_types
     spectrum voice_playout voice_protocol voice_resample)
 list(TRANSFORM PORTABLE PREPEND "${MAIN}/")
 list(TRANSFORM PORTABLE APPEND ".c")
@@ -46,7 +46,7 @@ function(sdr_case label test_name)
 endfunction()
 
 # ---- unit -------------------------------------------------------------------
-foreach(name adsb ook provision_codec rsid rx_history sdr_config sdr_digital sdr_map sdr_record sdr_scan spectrum)
+foreach(name adsb ook provision_codec rsid rtlsdr_tuner rx_history sdr_config sdr_digital sdr_map sdr_record sdr_scan sdr_seek spectrum)
     sdr_executable(test_${name} unit/test_${name}.c)
     sdr_case(unit ${name} test_${name})
 endforeach()

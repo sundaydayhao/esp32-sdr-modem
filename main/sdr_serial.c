@@ -6,6 +6,7 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "cJSON.h"
+#include <math.h>
 #include "esp_crc.h"
 #include "driver/usb_serial_jtag.h"
 #include <stdio.h>
@@ -62,6 +63,17 @@ static void status(const sdr_status_t *s)
     NUM("ook_frames",s->ook_frames);NUM("ook_pulses",s->ook_pulses);NUM("ook_age_ms",s->ook_age_ms);
     cJSON_AddStringToObject(j,"pulses",s->pulses_text);
     NUM("message_count",s->message_count);cJSON_AddStringToObject(j,"messages",s->messages_text);
+    cJSON_AddStringToObject(j,"seek_state",sdr_seek_state_name(s->seek_state));
+    cJSON_AddStringToObject(j,"seek_kind",sdr_seek_kind_name(s->seek_kind));
+    NUM("seek_progress",s->seek_progress);NUM("seek_found",s->seek_found);NUM("seek_scan_hz",s->seek_scan_hz);
+    cJSON *stations=cJSON_AddArrayToObject(j,"seek_stations");
+    for(unsigned n=0;stations&&n<s->seek_count;++n)cJSON_AddItemToArray(stations,cJSON_CreateNumber(s->seek_station[n].hz));
+    cJSON_AddStringToObject(j,"tuner",s->tuner_name);
+    char opts[96];int len=tuner_opts_json(&s->tuner,opts+1,sizeof(opts)-2);
+    if(len>0&&(size_t)len<sizeof(opts)-2){opts[0]='{';opts[len+1]='}';opts[len+2]=0;
+        cJSON *o=cJSON_Parse(opts);if(o)cJSON_AddItemToObject(j,"tuner_opts",o);}
+    NUM("iq_rms",roundf(s->iq_level.rms*10)/10);NUM("iq_dc_i",roundf(s->iq_level.dc_i*100)/100);
+    NUM("iq_dc_q",roundf(s->iq_level.dc_q*100)/100);NUM("iq_clip_pct",roundf(s->iq_level.clip_pct*1000)/1000);
 #undef NUM
     char *text = cJSON_PrintUnformatted(j);
     if (text) { printf("[sdr] %s\n", text); free(text); }
@@ -110,7 +122,7 @@ bool sdr_serial_command(const char *command)
     sdr_service_get_status(s);
     sdr_config_t c = s->config;
     uint32_t volume, preset;
-    char error[384] = "SDR STATUS|PRESET <0..4>|FM/NFM/CW/DSB/SAM/DRM/IQ <Hz>|AIS|LBJ [Hz]|SCAN <Hz> <Hz>|CAPTURE|STOPCAP|IQDUMP|SDREFRESH|FILES|PLAY <index> <mode>|STOPPLAY|ADSB|OFF|ON|VOL <0..100>|GAIN <0..496, 0=auto>|PPM <-200..200>|AIRCRAFT|USBRESET|PAIR [RESET]|WIFI [<ssid> [password] | OFF]";
+    char error[512] = "SDR STATUS|PRESET <0..4>|FM/NFM/AM/USB/LSB/CW/DSB/SAM/DRM/IQ <Hz>|SEEK [STOP|NEXT|PREV|LIST]|AIS|LBJ [Hz]|SCAN <Hz> <Hz>|CAPTURE|STOPCAP|IQDUMP|SDREFRESH|FILES|PLAY <index> <mode>|STOPPLAY|ADSB|OFF|ON|VOL <0..100>|GAIN <0..496, 0=auto>|TUNER [BW TV|RATE|<Hz>] [VGA LEGACY|AUTO|<0..15>] [RTLAGC ON|OFF] [OFFSET ON|OFF] or DEFAULT|PPM <-200..200>|AIRCRAFT|USBRESET|PAIR [RESET]|WIFI [<ssid> [password] | OFF]";
     bool configure = false;
     if (!*arg || !strcasecmp(arg, "STATUS")) status(s);
     else if (!strcasecmp(arg, "INPUT LINE") || !strcasecmp(arg, "INPUT RTL")) {
@@ -136,7 +148,30 @@ bool sdr_serial_command(const char *command)
     } else if(!strncasecmp(arg,"NFM ",4)&&number(arg+4,&c.frequency_hz)){
         c.mode=SDR_NFM;c.frontend=SDR_TUNER;c.enabled=true;c.decode=false;c.monitor=true;configure=true;
     }
-    else if((!strncasecmp(arg,"CW ",3)&&number(arg+3,&c.frequency_hz)&&(c.mode=SDR_CW,true))||
+    else if(!strcasecmp(arg,"SEEK")){
+        if(sdr_service_seek_start(error,sizeof(error)))printf("[sdr-ok] SEEK started\n");
+        else printf("[sdr-error] %s\n",error);
+    } else if(!strcasecmp(arg,"SEEK STOP")){sdr_service_seek_stop();printf("[sdr-ok] SEEK stop queued\n");}
+    else if(!strcasecmp(arg,"SEEK NEXT")||!strcasecmp(arg,"SEEK PREV")){
+        if(sdr_service_seek_step(!strcasecmp(arg,"SEEK NEXT")?1:-1,error,sizeof(error)))printf("[sdr-ok] %s\n",arg);
+        else printf("[sdr-error] %s\n",error);
+    } else if(!strncasecmp(arg,"TUNER",5)&&(!arg[5]||arg[5]==' ')){
+        const char *opts=arg+5;while(*opts==' ')++opts;
+        if(!*opts||sdr_service_tuner(opts,error,sizeof(error))){
+            if(*opts)sdr_service_get_status(s);
+            char text[96];tuner_opts_json(&s->tuner,text,sizeof(text));
+            printf("[sdr-ok] TUNER %s {%s}\n",s->tuner_name,text);
+        } else printf("[sdr-error] %s\n",error);
+    } else if(!strcasecmp(arg,"SEEK LIST")){
+        printf("[sdr-seek] state=%s kind=%s progress=%u found=%u count=%u\n",sdr_seek_state_name(s->seek_state),
+            sdr_seek_kind_name(s->seek_kind),s->seek_progress,s->seek_found,s->seek_count);
+        for(unsigned n=0;n<s->seek_count;++n)printf("[sdr-station] %u %lu snr=%.1f score=%u\n",n,
+            (unsigned long)s->seek_station[n].hz,s->seek_station[n].snr_db10/10.0,s->seek_station[n].score);
+    }
+    else if((!strncasecmp(arg,"AM ",3)&&number(arg+3,&c.frequency_hz)&&(c.mode=SDR_AM,true))||
+            (!strncasecmp(arg,"USB ",4)&&number(arg+4,&c.frequency_hz)&&(c.mode=SDR_USB,true))||
+            (!strncasecmp(arg,"LSB ",4)&&number(arg+4,&c.frequency_hz)&&(c.mode=SDR_LSB,true))||
+            (!strncasecmp(arg,"CW ",3)&&number(arg+3,&c.frequency_hz)&&(c.mode=SDR_CW,true))||
             (!strncasecmp(arg,"DSB ",4)&&number(arg+4,&c.frequency_hz)&&(c.mode=SDR_DSB,true))||
             (!strncasecmp(arg,"SAM ",4)&&number(arg+4,&c.frequency_hz)&&(c.mode=SDR_SAM,true))||
             (!strncasecmp(arg,"DRM ",4)&&number(arg+4,&c.frequency_hz)&&(c.mode=SDR_DRM,true))){

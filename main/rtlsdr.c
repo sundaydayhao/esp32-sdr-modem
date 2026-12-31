@@ -146,6 +146,7 @@ struct rtlsdr {
     rtlsdr_config_t pending_config;
     bool config_pending, interface_claimed, fault, reconnect_pending;
     unsigned in_flight;
+    uint8_t bulk_errors; /* consecutive failed bulk transfers since the last good one */
     usb_transfer_t *control;
     SemaphoreHandle_t control_done;
     bool control_pending;
@@ -182,6 +183,7 @@ struct rtlsdr {
     bool r82xx_has_lock;
     bool r82xx_init_done;
     bool fitipower_init_done;
+    bool rtl_agc_on;               /* demod page 0 reg 0x19 bit 5 as last written */
     usb_transfer_t *transfers[CONFIG_RTLSDR_NUM_TRANSFERS];
 };
 
@@ -638,59 +640,28 @@ static esp_err_t fc0012_init_tuner(rtlsdr_t *dev)
     return ret;
 }
 
-static esp_err_t fc0013_set_vhf_track(rtlsdr_t *dev, uint32_t freq_hz)
-{
-    uint8_t tmp = 0;
-    uint8_t track = 0x1c;
-
-    ESP_RETURN_ON_ERROR(fitipower_read_reg(dev, 0x1d, &tmp), TAG, "fc0013 read track");
-    tmp &= 0xe3;
-    if (freq_hz <= 177500000U) {
-        track = 0x1c;
-    } else if (freq_hz <= 184500000U) {
-        track = 0x18;
-    } else if (freq_hz <= 191500000U) {
-        track = 0x14;
-    } else if (freq_hz <= 198500000U) {
-        track = 0x10;
-    } else if (freq_hz <= 205500000U) {
-        track = 0x0c;
-    } else if (freq_hz <= 219500000U) {
-        track = 0x08;
-    } else if (freq_hz < 300000000U) {
-        track = 0x04;
-    }
-    return fitipower_write_reg(dev, 0x1d, (uint8_t)(tmp | track));
-}
-
 static esp_err_t fc0013_set_filter(rtlsdr_t *dev, uint32_t freq_hz)
 {
     uint8_t tmp = 0;
 
-    ESP_RETURN_ON_ERROR(fc0013_set_vhf_track(dev, freq_hz), TAG, "fc0013 VHF track");
+    ESP_RETURN_ON_ERROR(fitipower_read_reg(dev, 0x1d, &tmp), TAG, "fc0013 read track");
+    ESP_RETURN_ON_ERROR(fitipower_write_reg(dev, 0x1d, (uint8_t)((tmp & 0xe3) | tuner_fc0013_vhf_track(freq_hz))),
+                        TAG, "fc0013 VHF track");
 
     ESP_RETURN_ON_ERROR(fitipower_read_reg(dev, 0x07, &tmp), TAG, "fc0013 read VHF filter");
     ESP_RETURN_ON_ERROR(fitipower_write_reg(dev, 0x07, freq_hz < 300000000U ? (tmp | 0x10) : (tmp & 0xef)),
                         TAG, "fc0013 VHF filter");
 
+    /* VHF, UHF or (above 862 MHz) the GPS/L-band input. */
     ESP_RETURN_ON_ERROR(fitipower_read_reg(dev, 0x14, &tmp), TAG, "fc0013 read band");
-    if (freq_hz < 300000000U) {
-        return fitipower_write_reg(dev, 0x14, (uint8_t)(tmp & 0x1f));
-    }
-    return fitipower_write_reg(dev, 0x14, (uint8_t)((tmp & 0x1f) | 0x40));
+    return fitipower_write_reg(dev, 0x14, (uint8_t)((tmp & 0x1f) | tuner_fc0013_band(freq_hz)));
 }
 
 static esp_err_t fitipower_set_params(rtlsdr_t *dev, uint32_t freq_hz, uint32_t bandwidth_hz)
 {
     uint8_t reg[7] = {0};
-    uint8_t am;
-    uint8_t pm;
     uint8_t multi;
     uint8_t tmp = 0;
-    uint64_t f_vco;
-    uint32_t xtal_freq_div_2 = RTL_XTAL_HZ / 2U;
-    uint16_t xin;
-    uint16_t xdiv;
     bool vco_select = false;
 
     uint32_t max_freq_hz = dev->tuner_type == RTL_TUNER_FC0012 ? FC0012_MAX_FREQ_HZ : FC0013_MAX_FREQ_HZ;
@@ -705,98 +676,15 @@ static esp_err_t fitipower_set_params(rtlsdr_t *dev, uint32_t freq_hz, uint32_t 
         ESP_RETURN_ON_ERROR(fc0013_set_filter(dev, freq_hz), TAG, "fc0013 filter");
     }
 
-    if (freq_hz < 37084000U) {
-        multi = 96;
-        reg[5] = 0x82;
-        reg[6] = 0x00;
-    } else if (freq_hz < 55625000U) {
-        multi = 64;
-        reg[5] = dev->tuner_type == RTL_TUNER_FC0012 ? 0x82 : 0x02;
-        reg[6] = 0x02;
-    } else if (freq_hz < 74167000U) {
-        multi = 48;
-        reg[5] = 0x42;
-        reg[6] = 0x00;
-    } else if (freq_hz < 111250000U) {
-        multi = 32;
-        reg[5] = dev->tuner_type == RTL_TUNER_FC0012 ? 0x42 : 0x82;
-        reg[6] = 0x02;
-    } else if (freq_hz < 148334000U) {
-        multi = 24;
-        reg[5] = 0x22;
-        reg[6] = 0x00;
-    } else if (freq_hz < 222500000U) {
-        multi = 16;
-        reg[5] = dev->tuner_type == RTL_TUNER_FC0012 ? 0x22 : 0x42;
-        reg[6] = 0x02;
-    } else if (freq_hz < 296667000U) {
-        multi = 12;
-        reg[5] = 0x12;
-        reg[6] = 0x00;
-    } else if (freq_hz < 445000000U) {
-        multi = 8;
-        reg[5] = dev->tuner_type == RTL_TUNER_FC0012 ? 0x12 : 0x22;
-        reg[6] = 0x02;
-    } else if (freq_hz < 593334000U) {
-        multi = 6;
-        reg[5] = 0x0a;
-        reg[6] = 0x00;
-    } else if (dev->tuner_type == RTL_TUNER_FC0013 && freq_hz < 950000000U) {
-        multi = 4;
-        reg[5] = 0x12;
-        reg[6] = 0x02;
-    } else {
-        multi = 4;
-        reg[5] = 0x0a;
-        reg[6] = 0x02;
-    }
-
-    f_vco = (uint64_t)freq_hz * multi;
-    if (f_vco >= 3060000000ULL) {
-        reg[6] |= 0x08;
-        vco_select = true;
-    }
-
-    xdiv = (uint16_t)(f_vco / xtal_freq_div_2);
-    if (f_vco - (uint64_t)xdiv * xtal_freq_div_2 >= xtal_freq_div_2 / 2U) {
-        xdiv++;
-    }
-
-    pm = (uint8_t)(xdiv / 8U);
-    am = (uint8_t)(xdiv - 8U * pm);
-    if (am < 2) {
-        am += 8;
-        pm--;
-    }
-    if (pm > 31) {
-        reg[1] = (uint8_t)(am + 8U * (pm - 31U));
-        reg[2] = 31;
-    } else {
-        reg[1] = am;
-        reg[2] = pm;
-    }
-    ESP_RETURN_ON_FALSE(reg[1] <= 15 && reg[2] >= 0x0b,
+    tuner_fiti_pll_t pll;
+    ESP_RETURN_ON_FALSE(tuner_fiti_pll(freq_hz, dev->tuner_type == RTL_TUNER_FC0013, bandwidth_hz, &pll),
                         ESP_ERR_INVALID_ARG,
                         TAG,
                         "no Fitipower PLL combination for %lu Hz",
                         (unsigned long)freq_hz);
-
-    reg[6] |= 0x20;
-    xin = (uint16_t)((f_vco - (f_vco / xtal_freq_div_2) * xtal_freq_div_2) / 1000ULL);
-    xin = (uint16_t)(((uint32_t)xin << 15) / (xtal_freq_div_2 / 1000U));
-    if (xin >= 16384) {
-        xin = (uint16_t)(xin + 32768U);
-    }
-    reg[3] = (uint8_t)(xin >> 8);
-    reg[4] = (uint8_t)(xin & 0xff);
-
-    reg[6] &= 0x3f;
-    if (bandwidth_hz == 6000000U) {
-        reg[6] |= 0x80;
-    } else if (bandwidth_hz == 7000000U) {
-        reg[6] |= 0x40;
-    }
-    reg[5] |= 0x07;
+    memcpy(reg, pll.reg, sizeof(reg));
+    multi = pll.multi;
+    vco_select = pll.vco_high;
 
     for (uint8_t i = 1; i <= 6; i++) {
         ESP_RETURN_ON_ERROR(fitipower_write_reg(dev, i, reg[i]), TAG, "fitipower pll write");
@@ -833,15 +721,6 @@ static esp_err_t fitipower_set_params(rtlsdr_t *dev, uint32_t freq_hz, uint32_t 
 
 static esp_err_t fc0013_set_gain(rtlsdr_t *dev, bool manual, int gain_tenths_db)
 {
-    static const int gains[] = {
-        -99, 0x02, -73, 0x03, -65, 0x05, -63, 0x04,
-        -63, 0x00, -60, 0x07, -58, 0x01, -54, 0x06,
-        58, 0x0f, 61, 0x0e, 63, 0x0d, 65, 0x0c,
-        67, 0x0b, 68, 0x0a, 70, 0x09, 71, 0x08,
-        179, 0x17, 181, 0x16, 182, 0x15, 184, 0x14,
-        186, 0x13, 188, 0x12, 191, 0x11, 197, 0x10,
-    };
-
     uint8_t tmp = 0;
     ESP_RETURN_ON_ERROR(fitipower_read_reg(dev, 0x0d, &tmp), TAG, "fc0013 read gain mode");
     ESP_RETURN_ON_ERROR(fitipower_write_reg(dev, 0x0d, manual ? (tmp | 0x08) : (tmp & (uint8_t)~0x08)),
@@ -852,14 +731,7 @@ static esp_err_t fc0013_set_gain(rtlsdr_t *dev, bool manual, int gain_tenths_db)
     }
 
     ESP_RETURN_ON_ERROR(fitipower_read_reg(dev, 0x14, &tmp), TAG, "fc0013 read LNA gain");
-    tmp &= 0xe0;
-    for (size_t i = 0; i < sizeof(gains) / sizeof(gains[0]) / 2; i++) {
-        if (gains[i * 2] >= gain_tenths_db || i + 1 == sizeof(gains) / sizeof(gains[0]) / 2) {
-            tmp |= (uint8_t)gains[i * 2 + 1];
-            break;
-        }
-    }
-    return fitipower_write_reg(dev, 0x14, tmp);
+    return fitipower_write_reg(dev, 0x14, (uint8_t)((tmp & 0xe0) | tuner_fc0013_lna_code(gain_tenths_db)));
 }
 
 static esp_err_t fc0012_set_gain(rtlsdr_t *dev, bool manual, int gain_tenths_db)
@@ -1079,38 +951,19 @@ static esp_err_t r82xx_sysfreq_sel(rtlsdr_t *dev)
 
 static esp_err_t r82xx_set_gain(rtlsdr_t *dev, bool manual, int gain_tenths_db)
 {
-    static const int lna_steps[] = {
-        0, 9, 13, 40, 38, 13, 31, 22, 26, 31, 26, 14, 19, 5, 35, 13,
-    };
-    static const int mixer_steps[] = {
-        0, 5, 10, 10, 19, 9, 10, 25, 17, 10, 8, 16, 13, 6, 3, -8,
-    };
-
     if (!manual) {
         ESP_RETURN_ON_ERROR(r82xx_write_reg_mask(dev, 0x05, 0x00, 0x10), TAG, "r82xx lna auto");
         ESP_RETURN_ON_ERROR(r82xx_write_reg_mask(dev, 0x07, 0x10, 0x10), TAG, "r82xx mixer auto");
         return r82xx_write_reg_mask(dev, 0x0c, 0x0b, 0x9f);
     }
 
-    uint8_t lna_index = 0;
-    uint8_t mixer_index = 0;
-    int total_gain = 0;
-    for (int i = 0; i < 15; i++) {
-        if (total_gain >= gain_tenths_db) {
-            break;
-        }
-        total_gain += lna_steps[++lna_index];
-        if (total_gain >= gain_tenths_db) {
-            break;
-        }
-        total_gain += mixer_steps[++mixer_index];
-    }
-
+    tuner_r82xx_gain_t plan;
+    tuner_r82xx_gain_plan(gain_tenths_db, dev->cfg.tuner.vga_code, &plan);
     ESP_RETURN_ON_ERROR(r82xx_write_reg_mask(dev, 0x05, 0x10, 0x10), TAG, "r82xx lna manual");
     ESP_RETURN_ON_ERROR(r82xx_write_reg_mask(dev, 0x07, 0x00, 0x10), TAG, "r82xx mixer manual");
-    ESP_RETURN_ON_ERROR(r82xx_write_reg_mask(dev, 0x0c, 0x08, 0x9f), TAG, "r82xx vga fixed");
-    ESP_RETURN_ON_ERROR(r82xx_write_reg_mask(dev, 0x05, lna_index, 0x0f), TAG, "r82xx lna gain");
-    return r82xx_write_reg_mask(dev, 0x07, mixer_index, 0x0f);
+    ESP_RETURN_ON_ERROR(r82xx_write_reg_mask(dev, 0x0c, plan.vga, 0x9f), TAG, "r82xx vga fixed");
+    ESP_RETURN_ON_ERROR(r82xx_write_reg_mask(dev, 0x05, plan.lna, 0x0f), TAG, "r82xx lna gain");
+    return r82xx_write_reg_mask(dev, 0x07, plan.mixer, 0x0f);
 }
 
 static esp_err_t r82xx_probe_addr(rtlsdr_t *dev,
@@ -1264,7 +1117,10 @@ static esp_err_t rtlsdr_configure_tuner_if(rtlsdr_t *dev)
         return rtlsdr_configure_r82xx_if(dev);
     }
     if (dev->tuner_type == RTL_TUNER_FC0012 || dev->tuner_type == RTL_TUNER_FC0013) {
-        ESP_RETURN_ON_ERROR(rtlsdr_set_if_freq(dev, 0), TAG, "set Fitipower IF");
+        /* Zero-IF: with offset tuning the LO sits below the channel and the
+         * RTL2832 shifts it back, keeping the tuner's DC and 1/f noise out. */
+        ESP_RETURN_ON_ERROR(rtlsdr_set_if_freq(dev, tuner_offset_hz(&dev->cfg.tuner, dev->cfg.sample_rate_hz)),
+                            TAG, "set Fitipower IF");
         ESP_RETURN_ON_ERROR(rtlsdr_demod_write_reg(dev, 0, 0x08, 0xcd, 1), TAG, "Fitipower I/Q ADC");
         ESP_RETURN_ON_ERROR(rtlsdr_demod_write_reg(dev, 1, 0xb1, 0x1b, 1), TAG, "Fitipower zero IF");
         ESP_RETURN_ON_ERROR(rtlsdr_demod_write_reg(dev, 1, 0x15, 0x00, 1), TAG, "Fitipower no inversion");
@@ -1327,20 +1183,33 @@ static esp_err_t rtlsdr_apply_center_freq(rtlsdr_t *dev, uint32_t center_freq_hz
         dev->cfg.center_freq_hz = center_freq_hz;
         return ESP_OK;
     }
+    /* R82xx IF filter: the IF the RTL2832 mixes from follows the passband. */
+    tuner_r82xx_filter_t filter;
+    tuner_r82xx_if_filter(tuner_if_bandwidth(&dev->cfg.tuner, dev->cfg.sample_rate_hz), &filter);
+    if (dev->tuner_type == RTL_TUNER_R82XX) dev->r82xx_int_freq_hz = filter.if_hz;
     ESP_RETURN_ON_ERROR(rtlsdr_configure_tuner_if(dev), TAG, "restore tuner IF");
+    if (dev->rtl_agc_on != dev->cfg.tuner.rtl_agc) {
+        /* librtlsdr's digital AGC: bit 5 of "enable SDR mode". */
+        ESP_RETURN_ON_ERROR(rtlsdr_demod_write_reg(dev, 0, 0x19, dev->cfg.tuner.rtl_agc ? 0x25 : 0x05, 1),
+                            TAG, "RTL2832 AGC");
+        dev->rtl_agc_on = dev->cfg.tuner.rtl_agc;
+    }
+    const uint32_t offset_hz = tuner_offset_hz(&dev->cfg.tuner, dev->cfg.sample_rate_hz);
     ESP_RETURN_ON_ERROR(rtlsdr_set_i2c_repeater(dev, true), TAG, "i2c repeater on");
     esp_err_t ret;
     if (dev->tuner_type == RTL_TUNER_R82XX) {
         if (dev->tuner_chip == R82XX_CHIP_NONE || !dev->r82xx_init_done) {
             ret = ESP_ERR_INVALID_STATE;
         } else {
-            ret = r82xx_set_freq(dev, center_freq_hz);
+            ret = r82xx_write_reg_mask(dev, 0x0a, filter.reg_0a, 0x10);
+            if (ret == ESP_OK) ret = r82xx_write_reg_mask(dev, 0x0b, filter.reg_0b, 0xef);
+            if (ret == ESP_OK) ret = r82xx_set_freq(dev, center_freq_hz);
         }
     } else if (dev->tuner_type == RTL_TUNER_FC0012 || dev->tuner_type == RTL_TUNER_FC0013) {
-        if (!dev->fitipower_init_done) {
+        if (!dev->fitipower_init_done || center_freq_hz <= offset_hz) {
             ret = ESP_ERR_INVALID_STATE;
         } else {
-            ret = fitipower_set_params(dev, center_freq_hz, FC0013_BANDWIDTH_HZ);
+            ret = fitipower_set_params(dev, center_freq_hz - offset_hz, FC0013_BANDWIDTH_HZ);
         }
     } else {
         ret = ESP_ERR_NOT_SUPPORTED;
@@ -1449,6 +1318,7 @@ static esp_err_t rtlsdr_minimal_init(rtlsdr_t *dev)
     }
     ESP_RETURN_ON_ERROR(rtlsdr_set_fir(dev), TAG, "set FIR");
     ESP_RETURN_ON_ERROR(rtlsdr_demod_write_reg(dev, 0, 0x19, 0x05, 1), TAG, "enable SDR mode");
+    dev->rtl_agc_on = false;
     ESP_RETURN_ON_ERROR(rtlsdr_demod_write_reg(dev, 1, 0x93, 0xf0, 1), TAG, "FSM state 0");
     ESP_RETURN_ON_ERROR(rtlsdr_demod_write_reg(dev, 1, 0x94, 0x0f, 1), TAG, "FSM state 1");
     ESP_RETURN_ON_ERROR(rtlsdr_demod_write_reg(dev, 1, 0x11, 0x00, 1), TAG, "disable DAGC");
@@ -1467,7 +1337,7 @@ static esp_err_t rtlsdr_configure_r82xx_if(rtlsdr_t *dev)
 {
     ESP_RETURN_ON_ERROR(rtlsdr_demod_write_reg(dev, 1, 0xb1, 0x1a, 1), TAG, "disable zero IF");
     ESP_RETURN_ON_ERROR(rtlsdr_demod_write_reg(dev, 0, 0x08, 0x4d, 1), TAG, "use I ADC");
-    ESP_RETURN_ON_ERROR(rtlsdr_set_if_freq(dev, R82XX_IF_FREQ_HZ), TAG, "set R82xx IF");
+    ESP_RETURN_ON_ERROR(rtlsdr_set_if_freq(dev, dev->r82xx_int_freq_hz), TAG, "set R82xx IF");
     ESP_RETURN_ON_ERROR(rtlsdr_demod_write_reg(dev, 1, 0x15, 0x01, 1), TAG, "enable spectrum inversion");
     return rtlsdr_demod_write_reg(dev, 0, 0x06, 0x80, 1);
 }
@@ -1532,6 +1402,7 @@ static void bulk_done_cb(usb_transfer_t *transfer)
     }
 
     if (transfer->status == USB_TRANSFER_STATUS_COMPLETED && transfer->actual_num_bytes > 0) {
+        dev->bulk_errors = 0;
         if (dev->samples_cb) {
             dev->samples_cb(transfer->data_buffer, (size_t)transfer->actual_num_bytes, dev->cfg.generation, dev->cb_ctx);
         }
@@ -1544,6 +1415,15 @@ static void bulk_done_cb(usb_transfer_t *transfer)
             dev->fault = true;
             set_status(dev,"USB BULK RESUBMIT FAILED");
         }
+    } else if (transfer->status == USB_TRANSFER_STATUS_ERROR && ++dev->bulk_errors <= 3) {
+        /* A packet error on the bus: restart the stream on the same settings
+         * (about 0.1 s) rather than reopening the dongle. */
+        ESP_LOGW(TAG, "bulk packet error %u; restarting the stream", dev->bulk_errors);
+        dev->streaming = false;
+        portENTER_CRITICAL(&dev->tune_lock);
+        if (!dev->config_pending) dev->pending_config = dev->cfg;
+        dev->config_pending = true;
+        portEXIT_CRITICAL(&dev->tune_lock);
     } else {
         ESP_LOGW(TAG, "bulk transfer status %d len %d", transfer->status, transfer->actual_num_bytes);
         dev->streaming = false;
@@ -1800,7 +1680,9 @@ static void rtlsdr_task(void *arg)
         if (changed) {
             if (!dev->dev_hdl) dev->cfg = requested;
             else if (pause_bulk(dev)) {
-                bool gain_changed = requested.tuner_gain_tenths_db != dev->cfg.tuner_gain_tenths_db;
+                /* The R82xx VGA code is part of the manual gain setting. */
+                bool gain_changed = requested.tuner_gain_tenths_db != dev->cfg.tuner_gain_tenths_db ||
+                    requested.tuner.vga_code != dev->cfg.tuner.vga_code;
                 dev->cfg = requested;
                 ret = rtlsdr_apply_sample_rate(dev, requested.sample_rate_hz);
                 if (ret == ESP_OK) ret = rtlsdr_apply_center_freq(dev, requested.center_freq_hz);
@@ -1878,6 +1760,17 @@ esp_err_t rtlsdr_configure(rtlsdr_t *dev, const rtlsdr_config_t *config)
     dev->pending_config = *config; dev->config_pending = true;
     portEXIT_CRITICAL(&dev->tune_lock);
     return ESP_OK;
+}
+
+const char *rtlsdr_tuner_name(const rtlsdr_t *dev)
+{
+    if (!dev) return "";
+    switch (dev->tuner_type) {
+    case RTL_TUNER_FC0012: return "FC0012";
+    case RTL_TUNER_FC0013: return "FC0013";
+    case RTL_TUNER_R82XX: return dev->tuner_chip == R82XX_CHIP_R828D ? "R828D" : "R820T";
+    default: return "";
+    }
 }
 
 esp_err_t rtlsdr_reconnect(rtlsdr_t *dev)

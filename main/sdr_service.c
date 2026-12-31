@@ -31,6 +31,7 @@ static QueueHandle_t s_free, s_iq, s_decode, s_monitor;
 static rtlsdr_t *s_radio;
 static sdr_status_t s_status;
 static sdr_demod_t *s_demod;
+static volatile unsigned s_fm_bandwidth; /* Hz, 0 = automatic; not persisted */
 static sdr_audio_stream_t *s_phone;
 static dsp_waterfall_t *s_fft;
 static adsb_receiver_t *s_adsb;
@@ -41,16 +42,37 @@ static uint32_t s_callback_sequence, s_generation = 1;
 static sdr_config_t s_active;
 #define FFT_DECIMATION 28
 #define SCAN_FFT_DECIMATION 8
+#define WATERFALL_DB_MIN -85
+#define WATERFALL_DB_MAX -15
 static uint32_t s_active_generation, s_active_rf, s_last_sequence;
 static int64_t s_settle_until, s_last_samples;
 static uint32_t s_scan_hz, s_scan_index, s_scan_frames;
 static bool s_dc_report;
 static uint8_t *s_scan_seen;
+/* PSRAM peak hold for zoomed scan views, and the range it was measured over. */
+static uint8_t *s_scan_detail;
+static uint32_t s_detail_start, s_detail_stop;
 static bool s_have_sequence, s_tune_pending;
 static sdr_ook_t s_ook;
 static sdr_digital_t *s_digital;
 static uint32_t s_ook_frame_count;
 static int64_t s_ook_last_frame;
+/* Station search. s_seek and s_seek_active belong to the worker; requests
+ * and the published lists are under s_lock. */
+#define SEEK_SETTLE_US 60000
+#define SEEK_STEP_TIMEOUT_US 2000000
+#define SEEK_MAX_SKIPS 5
+enum { SEEK_CANCEL_NONE, SEEK_CANCEL_USER, SEEK_CANCEL_RETUNED };
+static sdr_seek_t *s_seek;
+static bool s_seek_active, s_seek_request;
+static uint8_t s_seek_cancel;
+static int64_t s_seek_deadline;
+static unsigned s_seek_skips;
+static sdr_seek_station_t s_seek_list[SDR_SEEK_KINDS][SDR_SEEK_MAX_STATIONS];
+static uint8_t s_seek_count[SDR_SEEK_KINDS];
+/* Raw IQ level since the last tune; worker only. */
+#define IQ_LEVEL_PAIRS 65536U
+static tuner_iq_acc_t s_iq_acc;
 
 static void lock(void) { xSemaphoreTake(s_lock, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_lock); }
@@ -163,9 +185,14 @@ static void fft_received(const uint8_t *bins, size_t count, void *ctx)
     lock();
     if(s_generation!=s_active_generation){unlock();return;}
     memcpy(s_status.fft, bins, count); ++s_status.waterfall_sequence;
+    if (s_seek_active) {
+        /* Worker context, like this callback. The last line of the sweep
+         * picks candidates over the whole band: do it outside the lock. */
+        unlock(); (void)sdr_seek_line(s_seek, bins); return;
+    }
     if (s_active.mode == SDR_SCANNER) {
         sdr_scan_accumulate(&s_active,s_active_rf,bins,s_status.scan,s_scan_seen,
-                            &s_status.scan_peak_hz,&s_status.scan_peak_level);
+                            &s_status.scan_peak_hz,&s_status.scan_peak_level,s_scan_detail);
         unsigned seen=0;for(unsigned n=0;n<SDR_FFT_BINS;++n)seen+=s_scan_seen[n];
         s_status.scan_coverage=seen*100/SDR_FFT_BINS;
         ++s_scan_frames;
@@ -268,16 +295,91 @@ static void request_tune(uint32_t rf)
     uint32_t hardware;
     if (!sdr_hardware_frequency(&s_active, rf, &hardware)) return;
     hardware -= sdr_tune_offset_hz(s_active.mode);
+    lock(); const tuner_opts_t tuner = s_status.tuner; unlock();
     rtlsdr_config_t radio = {.center_freq_hz = sdr_ppm_corrected(hardware, s_active.ppm),
         .sample_rate_hz = sdr_sample_rate(s_active.mode), .tuner_gain_tenths_db = s_active.gain_tenths_db,
-        .baseband_init = true, .frontend = s_active.frontend, .generation = s_active_generation};
+        .baseband_init = true, .frontend = s_active.frontend, .generation = s_active_generation, .tuner = tuner};
     s_active_rf = rf; s_have_sequence = false;
-    s_dc_report = s_active.mode != SDR_SCANNER && s_active.mode != SDR_ADSB; /* scanner hops too often */
+    memset(&s_iq_acc, 0, sizeof(s_iq_acc));
+    /* The scanner and the station search hop too often to log every tune. */
+    s_dc_report = s_active.mode != SDR_SCANNER && s_active.mode != SDR_ADSB && !s_seek_active;
     s_tune_pending=!s_replay_source;s_scan_frames=0;
     if(s_replay_source)s_settle_until=0;
     dsp_waterfall_reset(s_fft);
     if (s_radio && s_active.enabled && !s_replay_source) (void)rtlsdr_configure(s_radio, &radio);
     lock(); s_status.streaming = false; s_status.sample_rate_hz = radio.sample_rate_hz; unlock();
+}
+static bool seek_state_running(uint8_t state) { return state == SDR_SEEK_SWEEP || state == SDR_SEEK_VERIFY; }
+static void seek_publish_locked(void)
+{
+    s_status.seek_state = s_seek->state; s_status.seek_kind = s_seek->kind;
+    s_status.seek_progress = sdr_seek_progress(s_seek);
+    s_status.seek_found = s_seek->stations; s_status.seek_scan_hz = sdr_seek_scan_hz(s_seek);
+}
+/* Tune the next window or candidate, as a scan hop: a new generation without
+ * a configuration change, so queued IQ from the last tune is discarded. */
+static void seek_hop(void)
+{
+    lock();
+    if (s_generation != s_active_generation) { unlock(); return; } /* reconfigured: ends the search */
+    const uint32_t hz = sdr_seek_tune(s_seek);
+    s_active_generation = ++s_generation; s_status.generation = s_generation;
+    seek_publish_locked(); unlock();
+    request_tune(hz);
+    s_seek_deadline = esp_timer_get_time() + SEEK_STEP_TIMEOUT_US;
+}
+static void seek_begin(void)
+{
+    const sdr_seek_kind_t kind = sdr_seek_kind(s_active.mode);
+    if (!s_active.enabled || s_replay_source ||
+        !sdr_seek_start(s_seek, kind, s_active.frequency_hz, WATERFALL_DB_MIN, WATERFALL_DB_MAX)) {
+        lock(); s_status.seek_state = SDR_SEEK_FAILED; s_status.seek_progress = 0; unlock();
+        return;
+    }
+    s_seek_active = true; s_seek_skips = 0;
+    xQueueReset(s_decode); xQueueReset(s_monitor); /* mute: nothing is demodulated until the end */
+    dsp_waterfall_set_line_decimation(s_fft, 1);
+    ESP_LOGI(TAG, "Seek %s from %lu Hz: %u windows", sdr_seek_kind_name(kind), (unsigned long)s_active.frequency_hz,
+             s_seek->plan.windows);
+    seek_hop();
+}
+/* tune: a finished search or a user stop sets the dial to the strongest
+ * station, else back to the origin. A retune or another generation change
+ * keeps the new setting. Either way the generation differs afterwards, and the
+ * worker's reconfiguration restores demodulation, waterfall rate and tuning. */
+static void seek_end(bool tune)
+{
+    sdr_seek_stop(s_seek, SDR_SEEK_STOPPED);
+    s_seek_active = false;
+    const int best = sdr_seek_best(s_seek);
+    const sdr_seek_kind_t kind = s_seek->kind;
+    lock();
+    /* A search stopped before any check keeps the previous list. */
+    if (s_seek->stations || s_seek->state == SDR_SEEK_DONE) {
+        memcpy(s_seek_list[kind], s_seek->station, s_seek->stations * sizeof(s_seek->station[0]));
+        s_seek_count[kind] = s_seek->stations;
+    }
+    seek_publish_locked();
+    if (tune && s_generation == s_active_generation) {
+        s_status.config.frequency_hz = best >= 0 ? s_seek->station[best].hz : s_seek->origin_hz;
+        s_status.generation = ++s_generation; s_status.streaming = false;
+        ++s_status.view_generation; /* the screen shows the new dial */
+    }
+    unlock();
+    ESP_LOGI(TAG, "Seek %s: %s, %u stations", sdr_seek_kind_name(kind), sdr_seek_state_name(s_seek->state),
+             s_seek->stations);
+}
+/* After each block: move on when the window or candidate is decided, or when
+ * the radio has delivered nothing usable for too long. */
+static void seek_poll(int64_t now)
+{
+    if (!sdr_seek_running(s_seek)) { seek_end(true); return; }
+    if (s_seek->retune) { s_seek_skips = 0; seek_hop(); return; }
+    if (now < s_seek_deadline) return;
+    if (++s_seek_skips > SEEK_MAX_SKIPS) { sdr_seek_stop(s_seek, SDR_SEEK_FAILED); seek_end(true); return; }
+    sdr_seek_skip(s_seek);
+    if (sdr_seek_running(s_seek)) seek_hop();
+    else seek_end(true);
 }
 static void worker(void *arg)
 {
@@ -285,7 +387,13 @@ static void worker(void *arg)
     iq_block_t *pending=NULL;
     int64_t last_publish = 0, last_yield = esp_timer_get_time();
     for (;;) {
-        lock(); uint32_t generation = s_generation; sdr_config_t requested = s_status.config; unlock();
+        lock(); uint32_t generation = s_generation; sdr_config_t requested = s_status.config;
+        const bool seek_start = s_seek_request; const uint8_t seek_cancel = s_seek_cancel;
+        s_seek_request = false; s_seek_cancel = SEEK_CANCEL_NONE; unlock();
+        if (s_seek_active && (seek_cancel || generation != s_active_generation)) {
+            seek_end(seek_cancel == SEEK_CANCEL_USER);
+            lock(); generation = s_generation; requested = s_status.config; unlock();
+        }
         if (generation != s_active_generation) {
             audio_input_capture_stop();
             bool keep_scan=sdr_scan_same_range(&s_active,&requested);
@@ -304,6 +412,8 @@ static void worker(void *arg)
             s_status.message_count=0;s_status.messages_text[0]=0;
             if(!keep_scan){
                 memset(s_status.scan,0,sizeof(s_status.scan));memset(s_scan_seen,0,SDR_FFT_BINS);
+                memset(s_scan_detail,0,SDR_SCAN_DETAIL_BINS);
+                s_detail_start=s_active.scan_start_hz;s_detail_stop=s_active.scan_stop_hz;
                 s_scan_index=0;s_status.scan_sweeps=s_status.scan_coverage=s_status.scan_peak_hz=0;
                 s_status.scan_peak_level=0;
             }
@@ -313,6 +423,7 @@ static void worker(void *arg)
             s_scan_hz = sdr_scan_center(&s_active,s_scan_index);
             request_tune(s_active.mode == SDR_SCANNER ? s_scan_hz : s_active.frequency_hz);
         }
+        if (seek_start && !s_seek_active && s_seek) seek_begin();
         s_active.monitor=requested.monitor;s_active.volume=requested.volume;
         iq_block_t *block;
         block=pending;pending=NULL;
@@ -325,7 +436,7 @@ static void worker(void *arg)
             int64_t now = esp_timer_get_time();
             if(s_active.enabled && block->generation==s_active_generation && s_tune_pending){
                 /* Start settling after real IQ from the new tune arrives. */
-                s_tune_pending=false;s_settle_until=now+100000;
+                s_tune_pending=false;s_settle_until=now+(s_seek_active?SEEK_SETTLE_US:100000);
             }
             if (s_active.enabled && block->generation == s_active_generation && block->replay==s_replay_source && now >= s_settle_until) {
                 bool gap = s_have_sequence && block->sequence != s_last_sequence + 1;
@@ -342,10 +453,23 @@ static void worker(void *arg)
                     report_dc(block->iq, block->bytes);
                 }
                 int64_t started = now;
+                /* Level meter for front-end tuning; skipped at 2 MS/s. */
+                tuner_iq_level_t level; bool have_level = false;
+                if (!block->replay && s_active.mode != SDR_ADSB) {
+                    tuner_iq_acc_push(&s_iq_acc, block->iq, block->bytes);
+                    if (s_iq_acc.pairs >= IQ_LEVEL_PAIRS) have_level = tuner_iq_acc_finish(&s_iq_acc, &level);
+                }
                 if (s_active.mode == SDR_ADSB) adsb_receiver_push_iq(s_adsb, block->iq, block->bytes);
-                else {
+                else if (s_seek_active) {
+                    /* Sweep: waterfall lines reach the search in fft_received. */
+                    if (s_seek->state == SDR_SEEK_SWEEP) dsp_waterfall_push_iq(s_fft, block->iq, block->bytes);
+                    else (void)sdr_seek_iq(s_seek, block->iq, block->bytes);
+                } else {
                     dsp_waterfall_push_iq(s_fft, block->iq, block->bytes);
-                    if (sdr_mode_has_audio(s_active.mode)) sdr_demod_push(s_demod, block->iq, block->bytes);
+                    if (sdr_mode_has_audio(s_active.mode)) {
+                        sdr_demod_set_bandwidth(s_demod, s_fm_bandwidth);
+                        sdr_demod_push(s_demod, block->iq, block->bytes);
+                    }
                     if (s_active.mode == SDR_AIS || s_active.mode == SDR_LBJ)
                         sdr_digital_push(s_digital, block->iq, block->bytes);
                     if (s_active.mode == SDR_OOK) sdr_ook_push(&s_ook, block->iq, block->bytes, SDR_IQ_RATE, ook_frame, NULL);
@@ -356,6 +480,8 @@ static void worker(void *arg)
                 if(s_generation==s_active_generation && block->replay)s_replay_processed+=block->bytes;
                 uint32_t elapsed = (uint32_t)(esp_timer_get_time() - started);
                 if (elapsed > s_status.dsp_max_us) s_status.dsp_max_us = elapsed;
+                if (have_level) s_status.iq_level = level;
+                if (!block->replay) snprintf(s_status.tuner_name, sizeof(s_status.tuner_name), "%s", rtlsdr_tuner_name(s_radio));
                 if(s_generation==s_active_generation){s_status.streaming = true;s_status.active_frequency_hz = s_active_rf;
                     s_status.view_center_hz = s_active_rf - (block->replay ? 0 : sdr_tune_offset_hz(s_active.mode));}
                 ++s_status.iq_blocks;
@@ -380,6 +506,7 @@ static void worker(void *arg)
             s_active_generation = ++s_generation; s_status.generation = s_generation; unlock();
             request_tune(s_scan_hz);
         }
+        if (s_seek_active) seek_poll(now);
         if (s_active.mode == SDR_ADSB && now - last_publish >= 500000) {
             publish_aircraft(); last_publish = now;
         }
@@ -401,6 +528,7 @@ esp_err_t sdr_service_init(void)
         .scan_start_hz = 88000000, .scan_stop_hz = 108000000};
     s_status.generation = s_generation;
     s_status.view_generation=1;
+    tuner_opts_default(&s_status.tuner);
     snprintf(s_status.usb_status, sizeof(s_status.usb_status), "USB host starting");
     /* USB client callbacks and DSP/audio consumers run in task context.
      * These copied payloads do not need the SRAM reserved for USB DMA. */
@@ -412,9 +540,13 @@ esp_err_t sdr_service_init(void)
     s_phone = heap_caps_calloc(1,sizeof(*s_phone),caps);
     iq_block_t *pool = heap_caps_calloc(IQ_BLOCKS, sizeof(*pool), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_scan_seen=heap_caps_calloc(SDR_FFT_BINS,1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    s_scan_detail=heap_caps_calloc(SDR_SCAN_DETAIL_BINS,1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     s_demod = heap_caps_calloc(1, sizeof(*s_demod), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     s_digital = heap_caps_calloc(1, sizeof(*s_digital), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!s_free || !s_iq || !s_decode || !s_monitor || !pool || !s_demod || !s_digital || !s_scan_seen || !s_phone) {
+    /* About 21 KB, touched once per waterfall line: PSRAM is fine. Without
+     * it the receivers still work; only the station search refuses. */
+    s_seek = heap_caps_calloc(1, sizeof(*s_seek), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_free || !s_iq || !s_decode || !s_monitor || !pool || !s_demod || !s_digital || !s_scan_seen || !s_scan_detail || !s_phone) {
         ESP_LOGE(TAG, "SDR allocation failed: queues=%d/%d/%d/%d IQ=%d demod=%d internal=%u largest=%u",
                  s_free != NULL, s_iq != NULL, s_decode != NULL, s_monitor != NULL,
                  pool != NULL, s_demod != NULL,
@@ -426,7 +558,7 @@ esp_err_t sdr_service_init(void)
     esp_err_t storage=sdr_storage_init(&playback);if(storage!=ESP_OK)return storage;
     for (unsigned n = 0; n < IQ_BLOCKS; ++n) { iq_block_t *block = pool + n; xQueueSend(s_free, &block, 0); }
     dsp_waterfall_config_t fft = {.fft_size = SDR_FFT_BINS, .fft_line_decimation = FFT_DECIMATION,
-        .average_shift = 1, .db_min = -85, .db_max = -15};
+        .average_shift = 1, .db_min = WATERFALL_DB_MIN, .db_max = WATERFALL_DB_MAX};
     esp_err_t ret = dsp_waterfall_create(&fft, fft_received, NULL, &s_fft);
     if (ret != ESP_OK) return ret;
     adsb_receiver_config_t adsb = {.sample_rate_hz = 2000000, .aircraft_cb = aircraft_received};
@@ -434,7 +566,7 @@ esp_err_t sdr_service_init(void)
     ret = usb_host_service_start();
     if (ret == ESP_OK) {
         rtlsdr_config_t radio = {.center_freq_hz = 100000000, .sample_rate_hz = SDR_IQ_RATE,
-            .baseband_init = true, .frontend = SDR_TUNER, .generation = s_generation};
+            .baseband_init = true, .frontend = SDR_TUNER, .generation = s_generation, .tuner = s_status.tuner};
         ret = rtlsdr_start(&s_radio, &radio, iq_received, usb_status, NULL);
     }
     if (ret != ESP_OK) { usb_status("USB HOST START FAILED", NULL); ESP_LOGE(TAG, "USB host: %s", esp_err_to_name(ret)); }
@@ -457,6 +589,12 @@ static bool configure_locked(const sdr_config_t *c, char *error, size_t size)
         return false;
     }
     bool keep_scan=sdr_scan_same_range(old,c);
+    if (retune) {
+        /* Any retune ends a station search where it is. */
+        if (s_seek_request) { s_seek_request = false; s_status.seek_state = SDR_SEEK_STOPPED; }
+        else if (seek_state_running(s_status.seek_state)) s_seek_cancel = SEEK_CANCEL_RETUNED;
+        else if (c->mode != old->mode) s_status.seek_state = SDR_SEEK_IDLE;
+    }
     s_status.config = *c;
     s_replay_source=false;
     if(retune && !keep_scan)++s_status.view_generation;
@@ -522,6 +660,9 @@ void sdr_service_get_status(sdr_status_t *out)
     int64_t age=s_ook_last_frame?(esp_timer_get_time()-s_ook_last_frame)/1000:UINT32_MAX;
     out->ook_age_ms=age>UINT32_MAX?UINT32_MAX:(uint32_t)age;
     out->replay_source=s_replay_source;out->replaying=s_replay_reserved;out->replay_processed_bytes=s_replay_processed;
+    const sdr_seek_kind_t kind = sdr_seek_kind(s_status.config.mode);
+    out->seek_count = s_seek_count[kind];
+    memcpy(out->seek_station, s_seek_list[kind], sizeof(out->seek_station));
     unlock();
     sdr_storage_status(&out->sd);
     out->recording=out->sd.state==SDR_SD_OPEN||out->sd.state==SDR_SD_RECORD;
@@ -530,6 +671,14 @@ void sdr_service_get_status(sdr_status_t *out)
     out->record_bytes=out->sd.bytes;out->record_drops=out->sd.gaps;out->record_frequency_hz=out->sd.frequency_hz;
     out->record_id=(uint32_t)strtoul(out->sd.file+2,NULL,10);
     snprintf(out->record_status,sizeof(out->record_status),"%.63s",out->sd.message);
+}
+void sdr_service_scan_view(uint32_t lo, uint32_t hi, uint8_t *out, unsigned columns)
+{
+    if (!s_lock) { memset(out, 0, columns); return; }
+    lock();
+    sdr_scan_view(s_scan_detail, sdr_scan_detail_bins(s_detail_start, s_detail_stop),
+                  s_detail_start, s_detail_stop, lo, hi, out, columns);
+    unlock();
 }
 bool sdr_service_reconnect(char *error, size_t size)
 {
@@ -622,3 +771,82 @@ bool sdr_service_replay_start(const char *file,sdr_mode_t mode,char *error,size_
     unlock();return ok;
 }
 void sdr_service_replay_stop(void){sdr_storage_stop(NULL);}
+void sdr_service_set_fm_bandwidth(unsigned bandwidth_hz) { s_fm_bandwidth = bandwidth_hz; }
+bool sdr_service_seek_start(char *error, size_t size)
+{
+    const char *reason = NULL;
+    if (!s_lock || !s_seek) reason = "Station search unavailable";
+    else {
+        lock();
+        const sdr_config_t *c = &s_status.config;
+        const sdr_seek_kind_t kind = sdr_seek_kind(c->mode);
+        if (s_seek_request || seek_state_running(s_status.seek_state)) { unlock(); return true; }
+        if (kind == SDR_SEEK_NONE) reason = "Station search covers FM, AM, NFM, USB and LSB";
+        else if (!c->enabled || s_replay_source || s_replay_reserved) reason = "Station search needs live RF";
+        else if (s_status.tx_busy || sdr_storage_record_busy()) reason = "Stop modem TX or SD capture first";
+        else if (!s_status.streaming) reason = "No RF samples: connect an RTL-SDR receiver";
+        else {
+            s_seek_request = true; s_seek_cancel = SEEK_CANCEL_NONE;
+            s_status.seek_state = SDR_SEEK_SWEEP; s_status.seek_kind = kind;
+            s_status.seek_progress = s_status.seek_found = 0; s_status.seek_scan_hz = 0;
+        }
+        unlock();
+    }
+    if (reason && error && size) snprintf(error, size, "%s", reason);
+    return !reason;
+}
+void sdr_service_seek_stop(void)
+{
+    if (!s_lock) return;
+    lock();
+    if (s_seek_request) { s_seek_request = false; s_status.seek_state = SDR_SEEK_STOPPED; }
+    else if (seek_state_running(s_status.seek_state)) s_seek_cancel = SEEK_CANCEL_USER;
+    unlock();
+}
+bool sdr_service_seek_step(int direction, char *error, size_t size)
+{
+    if (!s_lock) {
+        if (error && size) snprintf(error, size, "SDR service unavailable");
+        return false;
+    }
+    lock();
+    sdr_config_t c = s_status.config;
+    const sdr_seek_kind_t kind = sdr_seek_kind(c.mode);
+    const char *reason = NULL;
+    if (s_seek_request || seek_state_running(s_status.seek_state)) reason = "Station search is running";
+    else if (kind == SDR_SEEK_NONE) reason = "Station search covers FM, AM, NFM, USB and LSB";
+    else if (!s_seek_count[kind]) reason = "No stations yet: run a station search";
+    bool ok = false;
+    if (!reason) {
+        sdr_seek_plan_t plan;
+        const uint32_t tolerance = sdr_seek_plan(kind, c.frequency_hz, &plan) ? plan.step_hz / 2 : 0;
+        const int n = sdr_seek_neighbor(s_seek_list[kind], s_seek_count[kind], c.frequency_hz, tolerance, direction);
+        c.frequency_hz = s_seek_list[kind][n].hz; c.enabled = true;
+        ok = sdr_config_validate(&c, error, size) && configure_locked(&c, error, size);
+    } else if (error && size) snprintf(error, size, "%s", reason);
+    unlock();
+    return ok;
+}
+bool sdr_service_tuner(const char *args, char *error, size_t size)
+{
+    if (!s_lock) { if (error && size) snprintf(error, size, "SDR not ready"); return false; }
+    lock();
+    tuner_opts_t opts = s_status.tuner;
+    bool ok = tuner_opts_parse(&opts, args, error, size);
+    if (ok && !tuner_opts_equal(&opts, &s_status.tuner)) {
+        if (sdr_storage_record_busy()) {
+            if (error && size) snprintf(error, size, "Stop SD capture before retuning");
+            ok = false;
+        } else {
+            s_status.tuner = opts;
+            /* Replay does not use the dongle; the next tune picks this up. */
+            if (!s_replay_source) {
+                if (s_seek_request) { s_seek_request = false; s_status.seek_state = SDR_SEEK_STOPPED; }
+                else if (seek_state_running(s_status.seek_state)) s_seek_cancel = SEEK_CANCEL_RETUNED;
+                s_status.generation = ++s_generation; s_status.streaming = false;
+            }
+        }
+    }
+    unlock();
+    return ok;
+}
