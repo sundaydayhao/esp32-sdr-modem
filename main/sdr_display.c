@@ -472,7 +472,7 @@ static void mode_changed(lv_event_t *e)
     }
     if (m == SDR_WFM){
         uint32_t hz=0;
-        if(!mhz(freq,&hz)||hz<88000000||hz>108000000)lv_textarea_set_text(freq,"106.200000");
+        if(!mhz(freq,&hz)||hz<87500000||hz>108000000)lv_textarea_set_text(freq,"106.200000");
         lv_dropdown_set_selected(frontend,SDR_TUNER);
     }
     layout();

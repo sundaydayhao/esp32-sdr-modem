@@ -116,7 +116,7 @@ USB Serial/JTAG，一行一条，可带 `@` 前缀。
 | `SDR PRESET <0..4>` | Sub-GHz 预设 |
 | `SDR INPUT LINE` / `SDR INPUT RTL` | 数字通信接收来源 |
 | `SDR VOL <0..100>` | 监听音量 |
-| `SDR GAIN <0..496>` | 调谐增益，单位 0.1 dB，0 为自动；重启复位 |
+| `SDR GAIN <0..496>` | 调谐增益，单位 0.1 dB，0 为自动；重启复位。R820T/R828D 自动增益时，固件按 IQ 电平自动调 VGA（最高 26.5 dB）防止强台 ADC 削波，当前档位见 `SDR STATUS` 的 `agc_vga`（搜台、扫描、ADS-B、录制时固定不调） |
 | `SDR PPM <-200..200>` | 频偏校正；重启复位 |
 | `SDR CAPTURE` / `STOPCAP` | 开始 / 停止录制 |
 | `SDR SDREFRESH` / `FILES` | 重新扫描 SD / 列出文件 |

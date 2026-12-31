@@ -184,6 +184,9 @@ struct rtlsdr {
     bool r82xx_init_done;
     bool fitipower_init_done;
     bool rtl_agc_on;               /* demod page 0 reg 0x19 bit 5 as last written */
+    uint8_t auto_vga;              /* R82xx VGA code used with auto gain */
+    uint8_t pending_auto_vga;      /* guarded by tune_lock */
+    bool auto_vga_pending;
     usb_transfer_t *transfers[CONFIG_RTLSDR_NUM_TRANSFERS];
 };
 
@@ -199,8 +202,11 @@ static bool is_rtlsdr_vid_pid(uint16_t vid, uint16_t pid)
 
 static void set_status(rtlsdr_t *dev, const char *status)
 {
+    /* Every retune restarts the stream; repeating the same state on a
+     * 115200 baud console stalls each task that logs during a seek. */
+    if (strncmp(dev->last_status, status, sizeof(dev->last_status) - 1)) ESP_LOGI(TAG, "%s", status);
+    else ESP_LOGD(TAG, "%s", status);
     snprintf(dev->last_status,sizeof(dev->last_status),"%s",status);
-    ESP_LOGI(TAG, "%s", status);
     if (dev->status_cb) {
         dev->status_cb(status, dev->cb_ctx);
     }
@@ -954,7 +960,7 @@ static esp_err_t r82xx_set_gain(rtlsdr_t *dev, bool manual, int gain_tenths_db)
     if (!manual) {
         ESP_RETURN_ON_ERROR(r82xx_write_reg_mask(dev, 0x05, 0x00, 0x10), TAG, "r82xx lna auto");
         ESP_RETURN_ON_ERROR(r82xx_write_reg_mask(dev, 0x07, 0x10, 0x10), TAG, "r82xx mixer auto");
-        return r82xx_write_reg_mask(dev, 0x0c, 0x0b, 0x9f);
+        return r82xx_write_reg_mask(dev, 0x0c, dev->auto_vga, 0x9f);
     }
 
     tuner_r82xx_gain_t plan;
@@ -1221,7 +1227,7 @@ static esp_err_t rtlsdr_apply_center_freq(rtlsdr_t *dev, uint32_t center_freq_hz
     }
 
     dev->cfg.center_freq_hz = center_freq_hz;
-    ESP_LOGI(TAG,
+    ESP_LOGD(TAG,
              "RTL-SDR tuned to %lu Hz (%s)",
              (unsigned long)center_freq_hz,
              dev->tuner_type == RTL_TUNER_FC0012 ? "FC0012" :
@@ -1265,7 +1271,7 @@ static esp_err_t rtlsdr_set_sample_rate(rtlsdr_t *dev, uint32_t sample_rate)
     uint32_t rtl_xtal = 28800000;
     uint32_t ratio = (uint32_t)(((uint64_t)rtl_xtal * 0x400000ULL) / sample_rate);
     ratio &= 0x0ffffffc;
-    ESP_LOGI(TAG, "sample rate %lu Hz, ratio 0x%08lx", (unsigned long)sample_rate, (unsigned long)ratio);
+    ESP_LOGD(TAG, "sample rate %lu Hz, ratio 0x%08lx", (unsigned long)sample_rate, (unsigned long)ratio);
 
     ESP_RETURN_ON_ERROR(rtlsdr_demod_write_reg(dev, 1, 0x9f, (uint16_t)(ratio >> 16), 2), TAG, "sample ratio high");
     ESP_RETURN_ON_ERROR(rtlsdr_demod_write_reg(dev, 1, 0xa1, (uint16_t)(ratio & 0xffff), 2), TAG, "sample ratio low");
@@ -1683,8 +1689,12 @@ static void rtlsdr_task(void *arg)
                 /* The R82xx VGA code is part of the manual gain setting. */
                 bool gain_changed = requested.tuner_gain_tenths_db != dev->cfg.tuner_gain_tenths_db ||
                     requested.tuner.vga_code != dev->cfg.tuner.vga_code;
+                /* A plain retune keeps the resampler: like librtlsdr's
+                 * set_center_freq, only the tuner and buffer are touched,
+                 * which saves four control transfers per seek step. */
+                bool rate_changed = requested.sample_rate_hz != dev->cfg.sample_rate_hz;
                 dev->cfg = requested;
-                ret = rtlsdr_apply_sample_rate(dev, requested.sample_rate_hz);
+                ret = rate_changed ? rtlsdr_apply_sample_rate(dev, requested.sample_rate_hz) : ESP_OK;
                 if (ret == ESP_OK) ret = rtlsdr_apply_center_freq(dev, requested.center_freq_hz);
                 if (ret == ESP_OK && gain_changed) ret = rtlsdr_apply_gain(dev);
                 if (ret == ESP_OK) ret = rtlsdr_reset_buffer(dev);
@@ -1692,6 +1702,25 @@ static void rtlsdr_task(void *arg)
                 if (ret == ESP_OK) ret = start_bulk_stream(dev);
                 if (ret != ESP_OK) { dev->fault = true; set_status(dev, "RTLSDR CONFIGURATION FAILED"); }
             } else { dev->fault = true; set_status(dev, "USB DRAIN PENDING; UNPLUG DONGLE"); }
+        }
+        portENTER_CRITICAL(&dev->tune_lock);
+        const bool vga_changed = dev->auto_vga_pending;
+        const uint8_t vga = dev->pending_auto_vga;
+        dev->auto_vga_pending = false;
+        portEXIT_CRITICAL(&dev->tune_lock);
+        if (vga_changed && vga != dev->auto_vga) {
+            /* One register over the I2C repeater while bulk IN keeps running,
+             * as librtlsdr's gain calls do: no retune, no gap in the IQ. An
+             * untuned device picks the code up in rtlsdr_init_tuner. */
+            dev->auto_vga = vga;
+            if (dev->dev_hdl && !dev->fault && dev->tuner_type == RTL_TUNER_R82XX && dev->r82xx_init_done &&
+                dev->cfg.tuner_gain_tenths_db <= 0) {
+                ret = rtlsdr_set_i2c_repeater(dev, true);
+                if (ret == ESP_OK) ret = r82xx_write_reg_mask(dev, 0x0c, vga, 0x9f);
+                esp_err_t off = rtlsdr_set_i2c_repeater(dev, false);
+                if (ret == ESP_OK) ret = off;
+                if (ret != ESP_OK) { dev->fault = true; set_status(dev, "RTLSDR VGA UPDATE FAILED"); }
+            }
         }
         if (dev->fault && close_device(dev)) {
             dev->fault = false;
@@ -1727,6 +1756,7 @@ esp_err_t rtlsdr_start(rtlsdr_t **out_dev,
     dev->tune_lock = (portMUX_TYPE)portMUX_INITIALIZER_UNLOCKED;
     dev->pending_center_freq_hz = config->center_freq_hz;
     dev->pending_sample_rate_hz = config->sample_rate_hz;
+    dev->auto_vga = dev->pending_auto_vga = TUNER_VGA_AUTO;
     dev->done_sem = xSemaphoreCreateBinary();
     if (!dev->done_sem) {
         free(dev);
@@ -1758,6 +1788,15 @@ esp_err_t rtlsdr_configure(rtlsdr_t *dev, const rtlsdr_config_t *config)
         (config->sample_rate_hz != 288000 && config->sample_rate_hz != 2000000)) return ESP_ERR_INVALID_ARG;
     portENTER_CRITICAL(&dev->tune_lock);
     dev->pending_config = *config; dev->config_pending = true;
+    portEXIT_CRITICAL(&dev->tune_lock);
+    return ESP_OK;
+}
+
+esp_err_t rtlsdr_set_auto_vga(rtlsdr_t *dev, uint8_t code)
+{
+    if (!dev || code > 15u) return ESP_ERR_INVALID_ARG;
+    portENTER_CRITICAL(&dev->tune_lock);
+    dev->pending_auto_vga = code; dev->auto_vga_pending = true;
     portEXIT_CRITICAL(&dev->tune_lock);
     return ESP_OK;
 }

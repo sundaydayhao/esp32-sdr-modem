@@ -34,6 +34,9 @@ esp_err_t rtlsdr_start(rtlsdr_t **out_dev,
 
 /* All tuning changes are one transaction, applied with bulk transfers drained. */
 esp_err_t rtlsdr_configure(rtlsdr_t *dev, const rtlsdr_config_t *config);
+/* R82xx auto gain: the VGA code (0..15) an IF AGC picked. Written while the
+ * stream runs, without a retune; manual gain keeps tuner.vga_code. */
+esp_err_t rtlsdr_set_auto_vga(rtlsdr_t *dev, uint8_t code);
 /* "R820T", "R828D", "FC0012", "FC0013", or "" until a tuner is found. */
 const char *rtlsdr_tuner_name(const rtlsdr_t *dev);
 /* Queue a root-port restart; the owner drains and closes all transfers first. */

@@ -91,7 +91,7 @@ static void publish_settings(modem_t *modem, modem_status_t *status)
     memcpy(status->tx_text, s_settings.text, sizeof(status->tx_text));
     modem_status_set(status);
 }
-static void begin_session(modem_t *modem)
+static void begin_session(modem_t *modem, bool retune)
 {
     sdr_service_set_tx_busy(s_display_role || s_settings.draining || s_settings.enabled);
     waterfall_feed_set_tx_role(s_display_role != 0);
@@ -103,7 +103,8 @@ static void begin_session(modem_t *modem)
     content_begin(s_settings.content, s_display_role != 0, s_settings.enabled,
                   s_settings.codec_rate, s_settings.epoch);
     modem_tx_submit(&s_settings);
-    ESP_LOGI(TAG, "session %lu: %s/%s RX=%s TX=%s rate=%lu",
+    /* Every SDR retune (each seek step) also starts a session: keep it quiet. */
+    ESP_LOG_LEVEL_LOCAL(retune ? ESP_LOG_DEBUG : ESP_LOG_INFO, TAG, "session %lu: %s/%s RX=%s TX=%s rate=%lu",
              (unsigned long)s_settings.epoch, content_name(s_settings.content), s_display_role ? "TX" : "RX",
              psk_mode_name(modem_get_psk_mode(modem)), psk_mode_name(s_settings.mode),
              (unsigned long)s_settings.codec_rate);
@@ -220,7 +221,7 @@ static void apply_control_event(modem_t *modem, const control_cmd_t *event)
         psk_rx_set_fec_branch_override(&modem->psk_rx, event->fec_branch_override); return;
     default: return;
     }
-    begin_session(modem);
+    begin_session(modem, false);
 }
 
 static void audio_task(void *arg)
@@ -233,7 +234,7 @@ static void audio_task(void *arg)
     modem_t *modem = &s_audio_modem;
     modem_init(modem, &config);
     modem_status_t status = {0};
-    begin_session(modem);
+    begin_session(modem, false);
     publish_settings(modem, &status);
     uint64_t dsp_sum = 0, dsp_samples = 0;
     uint32_t samples = 0, dsp_max = 0;
@@ -257,7 +258,7 @@ static void audio_task(void *arg)
         uint32_t new_generation = sdr_service_generation();
         if (new_generation != source_generation) {
             source_generation = new_generation; input_open = closed_blocks = 0;
-            begin_session(modem); publish_settings(modem, &status);
+            begin_session(modem, true); publish_settings(modem, &status);
         }
         bool sdr_input = sdr_service_enabled();
         size_t count = sdr_input ? sdr_service_read_audio(s_audio_samples,

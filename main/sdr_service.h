@@ -48,6 +48,7 @@ typedef struct {
     tuner_opts_t tuner;
     char tuner_name[8];
     tuner_iq_level_t iq_level;
+    uint8_t agc_vga;             /* R82xx VGA code the IF AGC uses with auto gain */
 } sdr_status_t;
 
 esp_err_t sdr_service_init(void);

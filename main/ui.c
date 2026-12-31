@@ -426,16 +426,22 @@ static int parse_serial_control_command(const char *cmd, const display_state_t *
 static control_cmd_t poll_serial_command(const display_state_t *display_state)
 {
     control_cmd_t event = { .type = CONTROL_NONE };
-    uint8_t data[32];
-    int len;
+    /* Kept across calls: a line that yields an event returns early, and the
+     * bytes after it (a pasted second command) are handled on the next poll. */
+    static uint8_t data[32];
+    static int len, pos;
 
-    do {
-        len = usb_serial_jtag_read_bytes(data, sizeof(data), 0);
-        if (len <= 0) {
-            break;
+    for (;;) {
+        if (pos >= len) {
+            pos = 0;
+            len = usb_serial_jtag_read_bytes(data, sizeof(data), 0);
+            if (len <= 0) {
+                len = 0;
+                break;
+            }
         }
-        for (int i = 0; i < len; ++i) {
-            const int ch = data[i];
+        while (pos < len) {
+            const int ch = data[pos++];
             if (ch == '\r' || ch == '\n') {
                 if (s_serial_cmd_len > 0) {
                     s_serial_cmd[s_serial_cmd_len] = '\0';
@@ -463,7 +469,7 @@ static control_cmd_t poll_serial_command(const display_state_t *display_state)
                 s_serial_cmd_len = 0;
             }
         }
-    } while (len > 0);
+    }
 
     return event;
 }

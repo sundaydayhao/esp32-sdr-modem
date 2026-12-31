@@ -6,6 +6,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
@@ -335,4 +336,30 @@ bool tuner_iq_acc_finish(tuner_iq_acc_t *a, tuner_iq_level_t *out)
     out->pairs = a->pairs;
     memset(a, 0, sizeof(*a));
     return true;
+}
+
+uint8_t tuner_r82xx_agc_vga(uint8_t code, const tuner_iq_level_t *l, uint8_t max_code)
+{
+    if (max_code > 15u) max_code = 15u;
+    if (code > max_code) return max_code;
+    if (!l || !l->pairs) return code;
+    const bool clipping = l->clip_pct > TUNER_AGC_CLIP_PCT;
+    const bool loud = clipping || l->rms > TUNER_AGC_RMS_HIGH;
+    const bool quiet = !loud && l->rms < TUNER_AGC_RMS_LOW && l->clip_pct < 0.05f;
+    if (!loud && !quiet) return code;
+    /* Wanted change in tenths of a dB. Clipping hides the true level, so
+     * step at least 3 dB then, and 6 dB more when it is heavy. */
+    double change = 200.0 * log10(TUNER_AGC_RMS_TARGET / (l->rms > 1.0f ? l->rms : 1.0f));
+    if (clipping && change > -30.0) change = -30.0;
+    if (l->clip_pct > 5.0f) change -= 60.0;
+    const int want = tuner_r82xx_vga_tenths_db(code) + (int)lround(change);
+    uint8_t best = code;
+    int best_err = 1 << 30;
+    for (uint8_t c = 0; c <= max_code; ++c) {
+        const int err = abs(tuner_r82xx_vga_tenths_db(c) - want);
+        if (err < best_err) { best = c; best_err = err; }
+    }
+    if (loud && best >= code) best = code ? (uint8_t)(code - 1u) : 0u;
+    if (quiet && best < code) best = code;
+    return best;
 }

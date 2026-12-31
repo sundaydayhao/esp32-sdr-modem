@@ -23,8 +23,8 @@ def main():
     p.add_argument('--seconds', type=int, default=6)
     p.add_argument('--label', required=True)
     args = p.parse_args()
-    if not 1 <= args.seconds <= 40 or not 88000000 <= args.frequency <= 108000000:
-        p.error('seconds must be 1..40 and frequency 88..108 MHz in Hz')
+    if not 1 <= args.seconds <= 40 or not 87500000 <= args.frequency <= 108000000:
+        p.error('seconds must be 1..40 and frequency 87.5..108 MHz in Hz')
     if not re.fullmatch(r'[A-Za-z0-9_-]+', args.label):
         p.error('invalid label')
     base = Path(__file__).resolve().parents[2] / 'build' / args.label

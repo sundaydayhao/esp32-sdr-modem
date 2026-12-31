@@ -86,6 +86,17 @@ void tuner_iq_acc_push(tuner_iq_acc_t *a, const uint8_t *iq, size_t bytes);
 /* Computes the level, then clears the accumulator; false when empty. */
 bool tuner_iq_acc_finish(tuner_iq_acc_t *a, tuner_iq_level_t *out);
 
+/* IF AGC for R82xx auto gain. The tuner's own AGC sets only the LNA and the
+ * mixer; at the fixed VGA a strong FM station clipped 38 % of the samples.
+ * Given the VGA code a level was measured with, returns the code for the next
+ * window (0..max_code): down while clipping or above TUNER_AGC_RMS_HIGH, up
+ * while below TUNER_AGC_RMS_LOW, aiming at TUNER_AGC_RMS_TARGET LSB rms. */
+#define TUNER_AGC_RMS_LOW 16.0f
+#define TUNER_AGC_RMS_TARGET 32.0f
+#define TUNER_AGC_RMS_HIGH 64.0f
+#define TUNER_AGC_CLIP_PCT 0.5f
+uint8_t tuner_r82xx_agc_vga(uint8_t code, const tuner_iq_level_t *level, uint8_t max_code);
+
 #ifdef __cplusplus
 }
 #endif

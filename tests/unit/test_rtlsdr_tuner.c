@@ -253,6 +253,62 @@ static void check_iq_level(void)
     puts("PASS IQ level: DC, per-axis AC rms, clipping, chunked accumulation");
 }
 
+static tuner_iq_level_t level(float rms, float clip_pct)
+{
+    return (tuner_iq_level_t){.rms = rms, .rms_i = rms, .rms_q = rms, .clip_pct = clip_pct, .pairs = 65536};
+}
+
+static void check_if_agc(void)
+{
+    tuner_iq_level_t l = level(100.0f, 38.0f);
+    /* The board case: 101.2 MHz at the fixed 26.5 dB VGA clipped 38 %. */
+    assert(tuner_r82xx_agc_vga(TUNER_VGA_AUTO, &l, TUNER_VGA_AUTO) == 5);
+    l = level(50.0f, 1.0f);
+    assert(tuner_r82xx_agc_vga(11, &l, 11) == 10);
+    l = level(66.0f, 0.0f);
+    assert(tuner_r82xx_agc_vga(11, &l, 11) < 11);
+    l = level(100.0f, 30.0f);
+    assert(tuner_r82xx_agc_vga(0, &l, 11) == 0);
+    /* Inside the window, or quiet but already at the ceiling: hold. */
+    for (float rms = 16.5f; rms < 64.0f; rms += 4.0f) {
+        l = level(rms, 0.0f);
+        for (uint8_t c = 0; c <= 11; ++c) assert(tuner_r82xx_agc_vga(c, &l, 11) == c);
+    }
+    l = level(5.0f, 0.0f);
+    assert(tuner_r82xx_agc_vga(11, &l, 11) == 11);
+    l = level(8.0f, 0.0f);
+    assert(tuner_r82xx_agc_vga(5, &l, 11) == 10);
+    l = level(2.0f, 0.0f);
+    assert(tuner_r82xx_agc_vga(9, &l, 11) == 11);
+    l = level(8.0f, 0.1f); /* quiet but clipping now and then: hold */
+    assert(tuner_r82xx_agc_vga(5, &l, 11) == 5);
+    tuner_iq_level_t empty = {0};
+    assert(tuner_r82xx_agc_vga(7, &empty, 11) == 7 && tuner_r82xx_agc_vga(7, NULL, 11) == 7);
+    assert(tuner_r82xx_agc_vga(14, &l, 11) == 11);
+
+    /* Closed loop on a model of the 8-bit output: the true rms scales with
+     * the VGA, the reading saturates and clipping grows near full scale.
+     * Every input settles inside the window, or at the ceiling when weak,
+     * within four windows and stays there. */
+    for (double input = 0.5; input <= 400.0; input *= 1.25) {
+        uint8_t code = TUNER_VGA_AUTO;
+        int changes = 0;
+        for (int window = 0; window < 12; ++window) {
+            double rms = input * pow(10.0, tuner_r82xx_vga_tenths_db(code) / 200.0) / 21.1;
+            float clip = rms > 90.0 ? 38.0f : rms > 70.0 ? 2.0f : rms > 60.0 ? 0.2f : 0.0f;
+            l = level((float)(rms > 100.0 ? 100.0 : rms), clip);
+            uint8_t next = tuner_r82xx_agc_vga(code, &l, TUNER_VGA_AUTO);
+            if (next != code) { assert(window < 4); ++changes; }
+            code = next;
+        }
+        double rms = input * pow(10.0, tuner_r82xx_vga_tenths_db(code) / 200.0) / 21.1;
+        assert(changes <= 3);
+        assert((rms >= TUNER_AGC_RMS_LOW && rms <= TUNER_AGC_RMS_HIGH) ||
+               (code == TUNER_VGA_AUTO && rms < TUNER_AGC_RMS_LOW) || (code == 0 && rms > TUNER_AGC_RMS_HIGH));
+    }
+    puts("PASS IF AGC: backs off clipping, holds in the window, never above the ceiling, settles");
+}
+
 int main(void)
 {
     check_r82xx_gain();
@@ -261,5 +317,6 @@ int main(void)
     check_fitipower();
     check_options();
     check_iq_level();
+    check_if_agc();
     return 0;
 }

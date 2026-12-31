@@ -74,6 +74,7 @@ static void status(const sdr_status_t *s)
         cJSON *o=cJSON_Parse(opts);if(o)cJSON_AddItemToObject(j,"tuner_opts",o);}
     NUM("iq_rms",roundf(s->iq_level.rms*10)/10);NUM("iq_dc_i",roundf(s->iq_level.dc_i*100)/100);
     NUM("iq_dc_q",roundf(s->iq_level.dc_q*100)/100);NUM("iq_clip_pct",roundf(s->iq_level.clip_pct*1000)/1000);
+    NUM("agc_vga",s->agc_vga);
 #undef NUM
     char *text = cJSON_PrintUnformatted(j);
     if (text) { printf("[sdr] %s\n", text); free(text); }
@@ -235,8 +236,9 @@ bool sdr_serial_command(const char *command)
             free(rows);
         }
     } else if (!strncasecmp(arg, "FM ", 3) && number(arg + 3, &c.frequency_hz)) {
-        if (c.frequency_hz < 88000000U || c.frequency_hz > 108000000U) {
-            snprintf(error, sizeof(error), "FM frequency must be 88..108 MHz in Hz");
+        /* The band the FM station search covers (sdr_seek.c). */
+        if (c.frequency_hz < 87500000U || c.frequency_hz > 108000000U) {
+            snprintf(error, sizeof(error), "FM frequency must be 87.5..108 MHz in Hz");
             printf("[sdr-error] %s\n", error);
         } else {
             c.mode = SDR_WFM; c.frontend = SDR_TUNER;

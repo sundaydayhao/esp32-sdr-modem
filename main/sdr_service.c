@@ -73,6 +73,10 @@ static uint8_t s_seek_count[SDR_SEEK_KINDS];
 /* Raw IQ level since the last tune; worker only. */
 #define IQ_LEVEL_PAIRS 65536U
 static tuner_iq_acc_t s_iq_acc;
+/* IF AGC state; worker only. s_agc_settle drops the window that straddles a
+ * VGA change, since queued IQ still has the old gain. */
+static uint8_t s_agc_vga = TUNER_VGA_AUTO;
+static bool s_agc_settle;
 
 static void lock(void) { xSemaphoreTake(s_lock, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_lock); }
@@ -290,6 +294,27 @@ static void report_dc(const uint8_t *iq, size_t bytes)
     ESP_LOGI(TAG, "ADC DC residual I=%.2f Q=%.2f LSB", (double)sum_i / pairs - 127.5,
              (double)sum_q / pairs - 127.5);
 }
+static void set_agc_vga(uint8_t code)
+{
+    if (code == s_agc_vga || !s_radio || rtlsdr_set_auto_vga(s_radio, code) != ESP_OK) return;
+    s_agc_vga = code; s_agc_settle = true;
+    memset(&s_iq_acc, 0, sizeof(s_iq_acc));
+    lock(); s_status.agc_vga = code; unlock();
+}
+/* R82xx auto gain leaves the VGA to this loop. The scanner, ADS-B, IQ capture
+ * and the station search compare levels across tunes, so they keep the
+ * default code; so does manual gain, which has its own VGA setting. */
+static bool agc_applies(void)
+{
+    return s_active.gain_tenths_db <= 0 && !s_seek_active && !s_replay_source &&
+        s_active.mode != SDR_SCANNER && s_active.mode != SDR_ADSB && s_active.mode != SDR_RECORD &&
+        rtlsdr_tuner_name(s_radio)[0] == 'R';
+}
+static void agc_update(const tuner_iq_level_t *level)
+{
+    if (s_agc_settle) { s_agc_settle = false; return; }
+    if (agc_applies()) set_agc_vga(tuner_r82xx_agc_vga(s_agc_vga, level, TUNER_VGA_AUTO));
+}
 static void request_tune(uint32_t rf)
 {
     uint32_t hardware;
@@ -300,7 +325,7 @@ static void request_tune(uint32_t rf)
         .sample_rate_hz = sdr_sample_rate(s_active.mode), .tuner_gain_tenths_db = s_active.gain_tenths_db,
         .baseband_init = true, .frontend = s_active.frontend, .generation = s_active_generation, .tuner = tuner};
     s_active_rf = rf; s_have_sequence = false;
-    memset(&s_iq_acc, 0, sizeof(s_iq_acc));
+    memset(&s_iq_acc, 0, sizeof(s_iq_acc)); s_agc_settle = false;
     /* The scanner and the station search hop too often to log every tune. */
     s_dc_report = s_active.mode != SDR_SCANNER && s_active.mode != SDR_ADSB && !s_seek_active;
     s_tune_pending=!s_replay_source;s_scan_frames=0;
@@ -337,6 +362,7 @@ static void seek_begin(void)
         return;
     }
     s_seek_active = true; s_seek_skips = 0;
+    set_agc_vga(TUNER_VGA_AUTO); /* every search measures with the same gain */
     xQueueReset(s_decode); xQueueReset(s_monitor); /* mute: nothing is demodulated until the end */
     dsp_waterfall_set_line_decimation(s_fft, 1);
     ESP_LOGI(TAG, "Seek %s from %lu Hz: %u windows", sdr_seek_kind_name(kind), (unsigned long)s_active.frequency_hz,
@@ -420,6 +446,7 @@ static void worker(void *arg)
             s_status.scan_steps=s_active.mode==SDR_SCANNER?sdr_scan_steps(&s_active):0;
             s_status.scan_step=s_status.scan_steps?s_scan_index+1:0;
             s_status.aircraft_count = 0; s_status.aircraft_text[0] = 0; unlock();
+            if (!agc_applies()) set_agc_vga(TUNER_VGA_AUTO);
             s_scan_hz = sdr_scan_center(&s_active,s_scan_index);
             request_tune(s_active.mode == SDR_SCANNER ? s_scan_hz : s_active.frequency_hz);
         }
@@ -487,6 +514,7 @@ static void worker(void *arg)
                 ++s_status.iq_blocks;
                 s_status.processed_bytes += block->bytes;
                 unlock(); s_last_samples = now;
+                if (have_level) agc_update(&level);
             }
             xQueueSend(s_free, &block, 0);
         }
@@ -529,6 +557,7 @@ esp_err_t sdr_service_init(void)
     s_status.generation = s_generation;
     s_status.view_generation=1;
     tuner_opts_default(&s_status.tuner);
+    s_status.agc_vga = TUNER_VGA_AUTO;
     snprintf(s_status.usb_status, sizeof(s_status.usb_status), "USB host starting");
     /* USB client callbacks and DSP/audio consumers run in task context.
      * These copied payloads do not need the SRAM reserved for USB DMA. */
